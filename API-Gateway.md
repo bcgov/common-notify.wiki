@@ -4,7 +4,7 @@ The api gateway has been setup using these instructions: https://developer.gov.b
 
 The name of our gateway is:
 
-Gateway ID: gw-24301, display name: coco-notify-gateway
+Gateway ID: gw-fe8c5, display name: coco-notify-gateway
 
 Gateway is available here: https://coco-notify-gateway.dev.api.gov.bc.ca/
 
