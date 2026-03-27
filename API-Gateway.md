@@ -2,7 +2,7 @@
 
 The api gateway has been setup using these instructions: https://developer.gov.bc.ca/docs/default/component/aps-infra-platform-docs/how-to/gwa-install
 
-The name of our gateway is:
+## dev gateway
 
 Gateway ID: gw-fe8c5, display name: coco-notify-gateway
 
