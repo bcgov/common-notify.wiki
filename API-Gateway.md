@@ -11,3 +11,7 @@ Gateway is available here: https://coco-notify-gateway.dev.api.gov.bc.ca/
 # Login
 
 gwa login
+
+# Make changes to config
+
+gwa apply
