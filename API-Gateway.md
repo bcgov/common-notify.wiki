@@ -10,8 +10,12 @@ Gateway is available here: https://coco-notify-gateway.dev.api.gov.bc.ca/
 
 # Login
 
-gwa login
+`gwa login`
+
+# Get gateway status
+
+`gwa status`
 
 # Make changes to config
 
-gwa apply
+`gwa apply`
