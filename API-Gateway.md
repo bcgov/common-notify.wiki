@@ -20,4 +20,4 @@ Gateway is available here: https://coco-notify-gateway.dev.api.gov.bc.ca/
 
 `gwa apply`
 
-e.g. `gwa apply -f .api-gateway/gw-config-dev.yaml`
+e.g. `gwa apply -i gw-config.yaml`
