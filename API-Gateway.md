@@ -19,3 +19,5 @@ Gateway is available here: https://coco-notify-gateway.dev.api.gov.bc.ca/
 # Make changes to config
 
 `gwa apply`
+
+e.g. `gwa apply -f .api-gateway/gw-config-dev.yaml`
