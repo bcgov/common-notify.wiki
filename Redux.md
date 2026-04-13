@@ -56,7 +56,7 @@ Think of Redux as a **local cache** for your backend data:
 
 ## Quick Definitions
 
-### 🎣 **Hook** (`useAppSelector`, `useAppDispatch`)
+### **Hook** (`useAppSelector`, `useAppDispatch`)
 
 How components **grab data** from Redux or **request new data**.
 
@@ -71,7 +71,7 @@ const dispatch = useAppDispatch()
 dispatch(fetchNotifications())
 ```
 
-### 📦 **Slice** (e.g., `notifications.slice.ts`)
+### **Slice** (e.g., `notifications.slice.ts`)
 
 Holds ONE piece of your app's data and the rules for updating it.
 
@@ -85,7 +85,7 @@ Holds ONE piece of your app's data and the rules for updating it.
 }
 ```
 
-### 🚚 **Thunk** (e.g., `fetchNotifications()`)
+### **Thunk** (e.g., `fetchNotifications()`)
 
 The function that:
 
