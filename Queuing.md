@@ -15,13 +15,14 @@ Endpoints that need queuing must use the `@Queuable` decorator.
 
 ### Queue Architecture
 
-The system uses three main queues:
+Initial requests are stored in the `notification_request` table, along with the payload, to handle cases where redis has crashed or is restarting.  These items will be enqueued to the ingestion queue if (and when) redis is available.  The happy path is that redis will be up, and requests flow from the `notification_request` table to the ingestion queue rapidly.
+
+The system uses an ingestion queue to rapidly accept notification requests, and then delivery queues to handle the delivery (one queue for eah delivery type: email, sms, etc):
 
 1. Ingestion Queue - Receives incoming notification requests from the API, validates them, and
    distributes to delivery queues
-2. Email Delivery Queue - Processes email delivery jobs, sends via adapter (currently CHES), and
+2. Delivery Queue - Processes delivery jobs, sends via adapter (currently CHES), and
    updates notification status
-3. SMS Delivery Queue - Processes SMS delivery jobs (reserved for future implementation)
 
 ### Notification Lifecycle
 
