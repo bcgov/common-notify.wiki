@@ -47,11 +47,7 @@ graph TD
     EmailQueue["Add to Email<br/>Delivery Queue"]
     SMSQueue["Add to SMS<br/>Delivery Queue"]
 
-    EmailWorker["Email Delivery Worker"]
-    SMSWorker["SMS Delivery Worker"]
-
-    EmailAdapter["Send via CHES<br/>Adapter"]
-    SMSAdapter["Send via SMS<br/>Adapter"]
+    Workers["Delivery Workers<br/>(Email/SMS)"]
 
     UpdateSuccess["Update Status<br/>(COMPLETED)"]
     UpdateFail["Update Status<br/>(FAILED)"]
@@ -68,17 +64,12 @@ graph TD
     Validate --> EmailQueue
     Validate --> SMSQueue
 
-    EmailQueue --> EmailWorker
-    SMSQueue --> SMSWorker
+    EmailQueue --> Workers
+    SMSQueue --> Workers
 
-    EmailWorker --> EmailAdapter
-    SMSWorker --> SMSAdapter
+    Workers --> UpdateSuccess
 
-    EmailAdapter --> UpdateSuccess
-    SMSAdapter --> UpdateSuccess
-
-    EmailWorker -->|Error| Retry
-    SMSWorker -->|Error| Retry
+    Workers -->|Error| Retry
     Retry -->|3 attempts failed| UpdateFail
 ```
 
