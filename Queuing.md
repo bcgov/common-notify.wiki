@@ -70,6 +70,7 @@ graph TD
     Workers --> UpdateSuccess
 
     Workers -->|Error| Retry
+    Retry -->|Success| UpdateSuccess
     Retry -->|3 attempts failed| UpdateFail
 ```
 
