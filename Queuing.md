@@ -11,6 +11,8 @@ Notify uses Bull/BullMQ with Redis to implement an asynchronous job queuing syst
 - Resilience: Failed jobs are retried automatically with exponential backoff
 - Decoupling: API requests (ingestion) are separated from delivery processing (email/SMS)
 
+Endpoints that need queuing must use the `@Queuable` decorator.
+
 ### Queue Architecture
 
 The system uses three main queues:
