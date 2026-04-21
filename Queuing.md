@@ -1,6 +1,4 @@
-Notify Queueing Architecture (Ingestion + Delivery Model)
-
-Overview
+# Overview
 
 This document describes the queueing architecture for the Notify service using Redis + BullMQ.
 
@@ -11,9 +9,7 @@ The design focuses on:
 - Enabling delayed/scheduled sends
 - Keeping workers simple and scalable
 
-⸻
-
-High-Level Flow
+# High-Level Flow
 
 ```mermaid
 graph TD
@@ -44,11 +40,9 @@ graph TD
     style P fill:#a5d6a7
 ```
 
-⸻
+# Queues
 
-Queues
-
-1. Ingestion Queue
+## Ingestion Queue
 
 Name: notification-ingestion
 
@@ -58,9 +52,7 @@ Responsibilities:
 - Determine channels (email, sms, etc.)
 - Fan-out into channel-specific jobs
 
-⸻
-
-Delivery Queues (Per Channel)
+## Delivery Queues (Per Channel)
 
 Queues for each channel:
 
@@ -75,11 +67,9 @@ Responsibilities:
 - Update notification status in database
 - Capture error messages on failure
 
-⸻
+# Detailed Processing Flow
 
-Detailed Processing Flow
-
-Step 1: API Layer
+## Step 1: API Layer
 
 - Receives unified request payload
 - Validates schema, channels, and required fields
@@ -87,15 +77,12 @@ Step 1: API Layer
 - If validation passes, create `notification_request` record with status = PENDING, and returns 202
   to client with notifyId and correlationId
 
-⸻
 
-Step 2: Ingestion Queue
+## Step 2: Ingestion Queue
 
 await ingestionQueue.add('process', job);
 
-⸻
-
-Step 3: Ingestion Worker
+## Step 3: Ingestion Worker
 
 Responsibilities:
 
@@ -106,9 +93,7 @@ Then enqueue:
 
 await emailQueue.add('send', job); await smsQueue.add('send', job);
 
-⸻
-
-Step 4: Delivery Workers
+## Step 4: Delivery Workers
 
 Each channel worker (email, SMS, etc):
 
@@ -119,9 +104,7 @@ Each channel worker (email, SMS, etc):
    - If not final attempt: lets BullMQ retry
    - If final attempt (attempt >= 2): Updates status to FAILED with error_reason
 
-⸻
-
-Scheduling / Delayed Sends
+# Scheduling / Delayed Sends
 
 Handled entirely by BullMQ.
 
@@ -138,9 +121,7 @@ BullMQ:
 - Stores delayed jobs in Redis
 - Promotes jobs when ready
 
-⸻
-
-Redis Persistence (Important)
+# Redis Persistence (Important)
 
 To prevent data loss:
 
@@ -153,9 +134,7 @@ This ensures:
 - Jobs survive restarts
 - Minimal data loss (~1 second worst case)
 
-⸻
-
-Database Responsibility
+# Database Responsibility
 
 The database is the source of truth, not Redis.
 
@@ -185,9 +164,7 @@ Key columns:
 Queues are ephemeral execution layers, not storage. Redis can be wiped without data loss - the
 database retains all notification history and can reprocess payloads if needed.
 
-⸻
-
-Status Lifecycle
+# Status Lifecycle
 
 Database-tracked statuses for each notification:
 
@@ -199,11 +176,7 @@ Database-tracked statuses for each notification:
 
 Failed notifications include `error_reason` field with the error message for debugging.
 
-⸻
-
-Implementation: Service-Layer with @Queueable Decorator
-
-Strategy
+# @Queueable Decorator
 
 Use a NestJS decorator @Queueable to handle queueing logic at the controller level. This provides
 the following:
@@ -213,7 +186,7 @@ the following:
 - Correlation ID generation for end-to-end tracing
 - Zero custom code in endpoint code
 
-Idempotency Strategy
+# Idempotency Strategy
 
 1. **Job Key:** notifyId used as BullMQ jobId prevents duplicate queue entries
 2. **DB Check:** Ingestion worker checks if notification_request.id already exists
@@ -273,9 +246,7 @@ When a delivery job fails:
 
 Client can later poll `/api/v1/notify/{notifyId}` for final status.
 
-⸻
-
-**Replay Strategy**
+# Replay Strategy
 
 If a notification failed due to temporary provider outage:
 
@@ -283,7 +254,7 @@ If a notification failed due to temporary provider outage:
 2. Requeue manually: `POST /admin/notifications/{id}/retry`
 3. Worker processes with fresh backoff attempt counter
 
-**Performance Tuning**
+# Performance Tuning
 
 - Concurrency per queue: Default 2 workers per channel
 - Can scale horizontally by adding more worker processes
