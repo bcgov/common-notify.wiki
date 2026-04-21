@@ -1,263 +1,291 @@
-# Notification Queuing System
+Notify Queueing Architecture (Ingestion + Delivery Model)
 
-## Introduction
+Overview
 
-Notify uses Bull/BullMQ with Redis to implement an asynchronous job queuing system for processing notifications. This architecture enables:
+This document describes the queueing architecture for the Notify service using Redis + BullMQ.
 
-- Durability: Notifications are persisted to the database before queuing, ensuring no request is
-  lost
-- Scalability: Jobs are processed asynchronously by dedicated workers, preventing request
-  blocking
-- Resilience: Failed jobs are retried automatically with exponential backoff
-- Decoupling: API requests (ingestion) are separated from delivery processing (email/SMS)
+The design focuses on:
 
-Endpoints that need queuing must use the `@Queuable` decorator.
+- Decoupling ingestion from delivery
+- Supporting multi-channel notifications
+- Enabling delayed/scheduled sends
+- Keeping workers simple and scalable
 
-### Queue Architecture
+⸻
 
-Initial requests are stored in the `notification_request` table, along with the payload, to handle cases where redis has crashed or is restarting.  These items will be enqueued to the ingestion queue if (and when) redis is available.  The happy path is that redis will be up, and requests flow from the `notification_request` table to the ingestion queue rapidly.
-
-The system uses an ingestion queue to rapidly accept notification requests, and then delivery queues to handle the delivery (one queue for eah delivery type: email, sms, etc):
-
-1. Ingestion Queue - Receives incoming notification requests from the API, validates them, and
-   distributes to delivery queues
-2. Delivery Queue - Processes delivery jobs, sends via adapter (currently CHES), and
-   updates notification status
-
-### Notification Lifecycle
-
-1. **API Request** → **Database Record** → **Ingestion Queue** → **Delivery Queues** → **Provider**
-   → **Status Update**
-
----
-
-## Queue Processing Diagram
+High-Level Flow
 
 ```mermaid
 graph TD
-    API["API Request<br/>(POST /api/notify)"]
-    Decorator["@Queueable Decorator"]
-    DB["Create Notification<br/>Record in Database<br/>(Status: PENDING)"]
-    Queue["Queue to Redis<br/>(Ingestion Queue)"]
-    Status1["Update Status<br/>(QUEUED)"]
+    A["Client"] -->|Request| B["API Gateway"]
+    B --> C["Notify API<br/>(POST /notify/*)"]
+    C --> V["Validation<br/>- Schema<br/>- Channels<br/>- Required fields"]
+    V -->|Invalid| E1["Error<br/>400/422"]
+    E1 --> A
+    V -->|Valid| D["notification_request<br/>status: PENDING"]
+    D --> E["Ingestion Queue"]
+    E --> F["Ingestion Worker<br/>- Validate channels<br/>- Normalize payloads"]
+    F --> G["Delivery Queues<br/>one per channel<br/>email, sms, msgApp"]
+    G --> J["Delivery Workers<br/>Retry: 3 attempts<br/>Backoff: exponential"]
+    J --> M["Notification Providers<br/>CHES, GC Notify, etc."]
+    M --> P["Update Status<br/>COMPLETED or FAILED<br/>error_reason"]
 
-    Ingestion["Ingestion Worker<br/>(processes job)"]
-    Validate["Validate Channels<br/>(Email/SMS)"]
-
-    EmailQueue["Add to Email<br/>Delivery Queue"]
-    SMSQueue["Add to SMS<br/>Delivery Queue"]
-
-    Workers["Delivery Workers<br/>(Email/SMS)"]
-
-    UpdateSuccess["Update Status<br/>(COMPLETED)"]
-    UpdateFail["Update Status<br/>(FAILED)"]
-
-    Retry["Retry Job<br/>exponential backoff<br/>3 attempts"]
-
-    API --> Decorator
-    Decorator --> DB
-    DB --> Queue
-    Queue --> Status1
-    Status1 --> Ingestion
-
-    Ingestion --> Validate
-    Validate --> EmailQueue
-    Validate --> SMSQueue
-
-    EmailQueue --> Workers
-    SMSQueue --> Workers
-
-    Workers --> UpdateSuccess
-
-    Workers -->|Error| Retry
-    Retry -->|Success| UpdateSuccess
-    Retry -->|3 attempts failed| UpdateFail
+    style A fill:#e1f5ff
+    style B fill:#fff3e0
+    style C fill:#f3e5f5
+    style V fill:#ffccbc
+    style E1 fill:#ffcccc
+    style D fill:#e8f5e9
+    style E fill:#fce4ec
+    style F fill:#fff9c4
+    style G fill:#fce4ec
+    style J fill:#ffe0b2
+    style M fill:#c8e6c9
+    style P fill:#a5d6a7
 ```
 
----
+⸻
 
-## Debugging Queues
+Queues
 
-### Connect to Redis CLI
+1. Ingestion Queue
 
-```bash
-docker exec -it redis redis-cli
+Name: notification-ingestion
+
+Responsibilities:
+
+- Light validation
+- Determine channels (email, sms, etc.)
+- Fan-out into channel-specific jobs
+
+⸻
+
+Delivery Queues (Per Channel)
+
+Queues for each channel:
+
+- email-queue
+- sms-queue
+
+Responsibilities:
+
+- Send notifications
+- Handle retries with exponential backoff
+- Handle provider-specific logic
+- Update notification status in database
+- Capture error messages on failure
+
+⸻
+
+Detailed Processing Flow
+
+Step 1: API Layer
+
+- Receives unified request payload
+- Validates schema, channels, and required fields
+- If validation fails: Returns 400/422 error immediately (no DB record created)
+- If validation passes, create `notification_request` record with status = PENDING, and returns 202
+  to client with notifyId and correlationId
+
+⸻
+
+Step 2: Ingestion Queue
+
+await ingestionQueue.add('process', job);
+
+⸻
+
+Step 3: Ingestion Worker
+
+Responsibilities:
+
+- Determine channels present in request
+- Normalize into channel-specific payloads
+
+Then enqueue:
+
+await emailQueue.add('send', job); await smsQueue.add('send', job);
+
+⸻
+
+Step 4: Delivery Workers
+
+Each channel worker (email, SMS, etc):
+
+1. Updates DB status to SENDING
+2. Sends message to provider with idempotency checks
+3. On success: Updates status to COMPLETED
+4. On error:
+   - If not final attempt: lets BullMQ retry
+   - If final attempt (attempt >= 2): Updates status to FAILED with error_reason
+
+⸻
+
+Scheduling / Delayed Sends
+
+Handled entirely by BullMQ.
+
+Example:
+
+```
+await emailQueue.add('send-email', payload, {
+  delay: sendAt ? sendAt - Date.now() : 0
+});
 ```
 
-You should see the Redis prompt:
+BullMQ:
 
-```
-127.0.0.1:6379>
-```
+- Stores delayed jobs in Redis
+- Promotes jobs when ready
 
-### View Queue Status
+⸻
 
-**List all Bull queue keys:**
+Redis Persistence (Important)
 
-```redis
-KEYS bull:*
-```
+To prevent data loss:
 
-**Check ingestion queue waiting jobs:**
+Enable AOF (Append Only File)
 
-```redis
-LLEN bull:ingestion-queue:wait
-LRANGE bull:ingestion-queue:wait 0 -1
-```
+appendonly yes appendfsync everysec
 
-**Check email delivery queue waiting jobs:**
+This ensures:
 
-```redis
-LLEN bull:email-delivery-queue:wait
-LRANGE bull:email-delivery-queue:wait 0 -1
-```
+- Jobs survive restarts
+- Minimal data loss (~1 second worst case)
 
-**Check active jobs (currently being processed):**
+⸻
 
-```redis
-LLEN bull:ingestion-queue:active
-LRANGE bull:ingestion-queue:active 0 -1
-```
+Database Responsibility
 
-**Check failed jobs:**
+The database is the source of truth, not Redis.
 
-```redis
-LLEN bull:ingestion-queue:failed
-LRANGE bull:ingestion-queue:failed 0 -1
-```
+Table: `notification_request`
 
-**Check completed jobs:**
+Tracks:
 
-```redis
-LLEN bull:ingestion-queue:completed
-LRANGE bull:ingestion-queue:completed 0 -1
-```
+- Tenant
+- Status (PENDING → QUEUED → SENDING → COMPLETED/FAILED)
+- Payload (for retry resilience if Redis is unavailable)
+- Error reason (when status = FAILED)
+- Created/updated timestamps
+- Audit trail (createdBy, updatedBy)
 
-### Inspect Job Details
+Key columns:
 
-**Get all data for a specific job:**
-
-```redis
-HGETALL bull:ingestion-queue:data:{jobId}
+```sql
+- id (uuid, PK)
+- tenant_id (uuid, FK)
+- status (enum: pending, queued, sending, completed, failed)
+- payload (jsonb) -- Full request for potential replays
+- error_reason (text, nullable) -- Error message on failure
+- created_at, updated_at
+- created_by, updated_by
 ```
 
-Replace `{jobId}` with an actual job ID from the queue listings above.
+Queues are ephemeral execution layers, not storage. Redis can be wiped without data loss - the
+database retains all notification history and can reprocess payloads if needed.
 
-**Get job stats:**
+⸻
 
-```redis
-HGETALL bull:ingestion-queue:stats
+Status Lifecycle
+
+Database-tracked statuses for each notification:
+
+- **PENDING**: Initial state after API creates record
+- **QUEUED**: Job added to ingestion queue
+- **SENDING**: Delivery worker actively sending to provider
+- **COMPLETED**: Successfully delivered
+- **FAILED**: Permanently failed after 3 retry attempts
+
+Failed notifications include `error_reason` field with the error message for debugging.
+
+⸻
+
+Implementation: Service-Layer with @Queueable Decorator
+
+Strategy
+
+Use a NestJS decorator @Queueable to handle queueing logic at the controller level. This provides
+the following:
+
+- Fire-and-forget pattern (immediate response to client)
+- Automatic idempotency (notifyId as job key)
+- Correlation ID generation for end-to-end tracing
+- Zero custom code in endpoint code
+
+Idempotency Strategy
+
+1. **Job Key:** notifyId used as BullMQ jobId prevents duplicate queue entries
+2. **DB Check:** Ingestion worker checks if notification_request.id already exists
+3. **Retry Safety:** Failed jobs stored with unique correlationId for tracing
+
+Correlation ID Threading
+
+Pass correlationId through all logs and queue payloads:
+
+```typescript
+// API Layer
+this.logger.log('Notification queued', {
+  correlationId,
+  notifyId,
+  tenantId,
+})
+
+// Ingestion Worker
+this.logger.log('Processing ingestion job', {
+  correlationId,
+  notifyId,
+})
+
+// Delivery Worker
+this.logger.log('Sending email', {
+  correlationId,
+  notifyId,
+  channel: 'email',
+})
 ```
 
-### Monitor Redis Activity
+This enables full end-to-end tracing: `API → Queue → Worker → Provider`
 
-Watch Redis commands in real-time:
+Error Handling & Failure Tracking
 
-```redis
-MONITOR
-```
+When a delivery job fails:
 
-Press `Ctrl+C` to exit.
+1. **Retry Logic**: BullMQ automatically retries with exponential backoff
+   - Max attempts: 3
+   - Initial delay: 2000ms (2 seconds)
+   - Exponential backoff: delay doubles after each retry
+   - Total retry window: ~6 seconds
 
-### Exit Redis CLI
+2. **Final Failure**: After 3 failed attempts, the job is marked as failed and removed from queue
 
-```redis
-exit
-```
+3. **Error Persistence**: When a job fails permanently (attempt >= 2), the notification is updated
+   with:
+   - Status: `FAILED`
+   - `error_reason`: Human-readable error message from the provider
 
----
+4. **Dead Letter Queue Alternative**: The `notification_request` table with `status='failed'` and
+   `error_reason IS NOT NULL` serves as the system's effective DLQ:
+   - Query failed notifications:
+     `SELECT * FROM notification_request WHERE status='failed' ORDER BY updated_at DESC`
+   - Filtered index for performance: `idx_notification_request_status_error`
+   - Enables debugging, monitoring, and future manual replay if needed
 
-## Job Payload Structure
+Client can later poll `/api/v1/notify/{notifyId}` for final status.
 
-### Ingestion Job
+⸻
 
-```json
-{
-  "notifyId": "550e8400-e29b-41d4-a716-446655440000",
-  "recordId": "660e8400-e29b-41d4-a716-446655440001",
-  "tenantId": "770e8400-e29b-41d4-a716-446655440002",
-  "request": {
-    "email": {
-      "to": ["user@example.com"],
-      "subject": "Test Notification",
-      "body": "This is a test"
-    },
-    "sms": {
-      "to": ["+1234567890"],
-      "body": "SMS notification"
-    }
-  },
-  "requestedAt": "2026-04-20T12:34:56.789Z"
-}
-```
+**Replay Strategy**
 
-### Delivery Job
+If a notification failed due to temporary provider outage:
 
-```json
-{
-  "notifyId": "550e8400-e29b-41d4-a716-446655440000",
-  "recordId": "660e8400-e29b-41d4-a716-446655440001",
-  "tenantId": "770e8400-e29b-41d4-a716-446655440002",
-  "channel": "email",
-  "payload": {
-    "to": ["user@example.com"],
-    "subject": "Test Notification",
-    "body": "This is a test"
-  },
-  "attempt": 0
-}
-```
+1. Query the `payload` column (contains full original request)
+2. Requeue manually: `POST /admin/notifications/{id}/retry`
+3. Worker processes with fresh backoff attempt counter
 
----
+**Performance Tuning**
 
-## Notification Status Flow
-
-| Status       | Description                                        | When Set                    |
-| ------------ | -------------------------------------------------- | --------------------------- |
-| `PENDING`    | Initial status when record created, awaiting queue | On API request acceptance   |
-| `QUEUED`     | Successfully added to Redis queue                  | After Ingestion Queue add   |
-| `PROCESSING` | Delivery worker is processing                      | Before attempting delivery  |
-| `COMPLETED`  | Successfully delivered                             | After provider confirmation |
-| `FAILED`     | Failed after all retries exhausted                 | After 3 failed attempts     |
-
----
-
-## Retry Logic
-
-- **Max Attempts**: 3
-- **Backoff Strategy**: Exponential
-- **Initial Delay**: 2000ms (2 seconds)
-- **Growth**: Each retry increases delay exponentially
-
-Example retry timeline:
-
-1. Initial attempt: Immediate
-2. First retry: ~2 seconds
-3. Second retry: ~4 seconds
-4. Third retry: ~8 seconds
-
-If all 3 attempts fail, status is updated to `FAILED`.
-
----
-
-## Troubleshooting
-
-### Issue: Jobs not being processed
-
-1. Check if workers are running: `docker compose logs backend | grep "worker"`
-2. Verify Redis is healthy: `docker compose logs redis`
-3. Check for errors in backend logs: `docker compose logs backend`
-
-### Issue: "Notification request with id not found"
-
-This indicates the job was queued but the database record cannot be found during processing:
-
-1. Verify record was created: `SELECT * FROM notification_request WHERE id = '{recordId}';`
-2. Check tenantId matches: Ensure job's tenantId matches database record's tenantId
-3. Check database connectivity: `docker compose logs backend | grep "query:"`
-
-### Issue: Redis connection refused
-
-1. Ensure Redis container is running: `docker ps | grep redis`
-2. Verify Redis port (default 6379): `docker ps | grep 6379`
-3. Restart Redis: `docker compose restart redis`
+- Concurrency per queue: Default 2 workers per channel
+- Can scale horizontally by adding more worker processes
+- Exponential backoff prevents thundering herd on provider failures
+- Filtered index on `(status, error_reason)` enables fast failure queries
