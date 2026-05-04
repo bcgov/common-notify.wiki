@@ -394,7 +394,6 @@ Sysdig answers:
 - ✅ Can search by notificationId, tenantId, status
 
 ### Phase 2: Create Dashboards & Alerts (Sprint 2)
-**Duration:** 1.5 days
 **Priority:** 🟡 IMPORTANT
 
 **Week 2 Tasks:**
@@ -410,7 +409,6 @@ Sysdig answers:
 - ✅ Team has access to dashboards
 
 ### Phase 3: Set Up Sysdig (Sprint 2 or 3)
-**Duration:** 0.5 day
 **Priority:** 🟢 MEDIUM
 
 **Tasks:**
@@ -422,17 +420,6 @@ Sysdig answers:
 **Deliverables:**
 - ✅ Sysdig dashboards for CPU/memory/pods
 - ✅ Infrastructure alerts configured
-
-### Total Timeline
-
-| Phase | Duration | Can Start |
-|-------|----------|-----------|
-| Phase 1 (Grafana Stack) | 2-3 days | Immediately |
-| Phase 2 (Dashboards) | 1.5 days | After Phase 1 |
-| Phase 3 (Sysdig) | 0.5 day | In parallel or after Phase 1 |
-| **Total** | **4-5 days** | Over 2-3 sprints |
-
----
 
 ## Expected Outcomes
 
