@@ -1,5 +1,3 @@
-# Feature Flags
-
 ## Overview
 
 Feature flags enable dynamic control of features without redeployment. This system allows administrators to enable/disable features globally or for specific tenants, providing a safe way to roll out new functionality.
