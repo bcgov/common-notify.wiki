@@ -1,460 +1,251 @@
-# Backend Guards Overview
+# Backend Guards Documentation
 
-This document describes all authentication, authorization, and cross-cutting concern guards used in
-the Notify backend API. Guards are NestJS middleware components that determine whether a request can
-proceed to its handler.
+This document describes all authentication and authorization guards used in the Notify backend API.
 
-## Guard Architecture
+## Guard Overview
 
-The backend uses a layered guard approach:
+Guards enforce authentication and authorization at the request level. They are stacked on routes to create a validation pipeline:
 
-1. **Authentication Guards** - Verify the request is from a valid principal (user, service client,
-   or API key)
-2. **Tenant Context Guards** - Extract and validate tenant information
-3. **Authorization Guards** - Verify the principal has required permissions
-4. **Feature Guards** - Enable/disable endpoints based on feature flags
-
-## Quick Reference
-
-| Guard                        | Location         | Purpose                                 | Auth Type       | When to Use                              |
-| ---------------------------- | ---------------- | --------------------------------------- | --------------- | ---------------------------------------- |
-| `AuthGuard`                  | `common/guards/` | Validates JWT + extracts tenant context | Keycloak JWT    | Frontend endpoints (multi-tenant)        |
-| `SSORoleGuard`               | `common/guards/` | JWT validation + Keycloak role check    | Keycloak JWT    | Admin endpoints (SSO roles)              |
-| `CstarRoleGuard`             | `common/guards/` | CSTAR API-based role validation         | CSTAR API       | Frontend/service endpoints (CSTAR roles) |
-| `ApiKeyGuard`                | `common/guards/` | Validates API Key format                | API Key         | Service-to-service requests              |
-| `FeatureFlagGuard`           | `common/guards/` | Tenant/global feature flags             | Feature flag DB | Conditional endpoint access              |
-| `SmsChannelFeatureFlagGuard` | `common/guards/` | SMS-specific feature flag               | Feature flag DB | SMS channel endpoints                    |
-
-## Detailed Guard Descriptions
-
-### AuthGuard
-
-**Location:** `backend/src/common/guards/auth.guard.ts`
-
-**Purpose:** Validates JWT token from Keycloak AND extracts/validates tenant context. This is the
-primary authentication guard for multi-tenant endpoints.
-
-**How it works:**
-
-1. **JWT Path (Frontend Users & Service Clients):**
-   - Extracts Bearer token from `Authorization` header
-   - Validates JWT signature, issuer, and expiration
-   - Extracts `sub` claim (user/client ID) and `azp` claim (authorized party for service clients)
-   - If `X-Tenant-ID` present:
-     - Looks up tenant by CSTAR external ID
-     - If service client (azp === sub): Validates `ClientTenantMapping` is active
-     - If regular user: Calls CSTAR API to verify user has access to tenant
-   - If no `X-Tenant-ID` and `azp` present: Uses `ClientTenantMapping` to find accessible tenants
-   - If no `X-Tenant-ID` and no `azp`: Looks up user by `sub` claim
-
-**Attaches to Request:**
-
-- `request.tenant` - The validated tenant entity
-- `request.userGuid` - The authenticated user or client ID
-- `request.accessibleTenants` - Array of accessible tenant IDs (if multiple)
-- `request.clientId` - Kong client ID or JWT `azp` claim
-
-**Security Features:**
-
-- ✅ Validates JWT signature against Keycloak issuer
-- ✅ Prevents X-Tenant-ID spoofing for frontend users (CSTAR API validation)
-- ✅ Validates service client mappings
-- ✅ Checks JWT expiration
-
-**Usage Example:**
-
-```typescript
-@Get('api/messages')
-@UseGuards(AuthGuard)
-getMessages(@Req() request: Request) {
-  const tenantId = request.tenant.id
-}
-```
+- **Authentication Guards**: Validate JWT tokens and ensure valid credentials
+- **Authorization Guards**: Validate user roles, permissions, and business logic constraints
+- **Feature Flag Guards**: Control feature availability based on tenant or global settings
 
 ---
 
-### SuperAdminGuard
+## Global Guard
 
-**Location:** `backend/src/common/guards/super-admin.guard.ts`
+### JwtGuard
 
-**Purpose:** Combined guard for super-admin endpoints. Validates JWT from Keycloak AND checks
-required super-admin roles in a single guard. **Tenant-agnostic (doesn't check tenant context).**
+**Purpose**: Acts as a guardrail to prevent accidental unprotected endpoints.
 
-**How it works:**
+**Key Features**:
+- Does NOT validate JWT tokens (specific guards handle that)
+- Enforces explicit authentication or authorization on all routes
+- Routes must either be marked with `@Public()` decorator OR have custom guards applied via `@UseGuards()`
 
-1. Extends `AuthJwtGuard` to validate JWT signature and expiration
-2. Extracts `role_names` claim from JWT
-3. Checks JWT `role_names` claim against required roles from `@Roles()` decorator
-4. Throws `ForbiddenException` if user lacks required role
+**Behavior**:
+- Allows requests if route is marked `@Public()`
+- Allows requests if route has custom guards applied (lets those guards handle auth)
+- Rejects (401) if route is neither public nor guarded
 
-**JWT Claims Required:**
-
----
-
-### SSORoleGuard
-
-**Location:** `backend/src/common/guards/sso-role.guard.ts`
-
-**Purpose:** Combined guard for admin endpoints. Validates JWT from Keycloak AND checks required
-SSO/admin roles. **Tenant-agnostic (doesn't check tenant context).**
-
-**How it works:**
-
-1. Extends `AuthJwtGuard` to validate JWT signature and expiration
-2. Extracts roles from JWT claims (`role_names`, `realm_access.roles`, or `client_roles`)
-3. Checks JWT roles against required roles from `@Roles()` decorator
-4. Throws `ForbiddenException` if user lacks required role
-
-**Supported Enums:**
-
-- `SsoRole.NOTIFY_ADMIN` - Admin role for notify service
-- `SsoRole.NOTIFY_USER` - User role for notify service
-
-**Security Features:**
-
-- ✅ Validates JWT signature against Keycloak issuer
-- ✅ Checks JWT expiration
-- ✅ Enforces role-based access control
-- ✅ Checks multiple JWT role claim types for flexibility
-
-**Usage Example:**
-
-```typescript
-@Post('api/admin/tenants')
-@UseGuards(SSORoleGuard)
-@Roles(SsoRole.NOTIFY_ADMIN)
-createTenant(@Body() dto: CreateTenantDto) { }
-```
-
-**When to Use:**
-
-- Admin endpoints (creating tenants, managing users, etc.)
-- Super-admin endpoints that require role validation
-- Tenant-agnostic administrative operations
-- Any endpoint that needs Keycloak role-based access control
-
-**Important:** SSORoleGuard is **separate from and independent of** `CstarRoleGuard`:
-
-- `SSORoleGuard` = JWT-based admin checks (tenant-agnostic, from Keycloak JWT)
-- `CstarRoleGuard` = CSTAR API-based tenant-specific checks (service client roles)
+**Why**: Prevents developers from accidentally creating unprotected endpoints that leak sensitive data or functionality.
 
 ---
 
-### ApiKeyGuard
+## Frontend Authentication Guards
 
-**Location:** `backend/src/common/guards/api-key.guard.ts`
+### NotifyFrontendRoleGuard
 
-**Purpose:** Validates API Key format for service-to-service authentication.
+**Purpose**: Validates frontend user requests with multi-layer authentication and tenant-scoped role-based access control.
 
-**How it works:**
+**Applies to**: End-user facing frontend routes where users login via Keycloak and select a tenant.
 
-- Extracts `ApiKey-v1` header
-- Validates format is present
-- Allows or rejects based on key validity
+**Validation Flow**:
+1. Validates JWT signature via Keycloak JWKS
+2. Validates client ID (`azp` claim) matches configured NOTIFY_CLIENT_ID
+3. Validates JWT issuer matches FRONTEND_KEYCLOAK_ISSUER
+4. Requires `x-tenant-id` header (user's selected tenant from frontend)
+5. Validates tenant exists in database
+6. Calls CSTAR API to verify user has access to the selected tenant
+7. Validates user has required CSTAR role via `@Roles()` decorator
 
-**Usage Example:**
+**Error Responses**:
+- 400: Missing `x-tenant-id` header or tenant doesn't exist
+- 401: Invalid/missing JWT token
+- 403: Client ID mismatch, issuer mismatch, user doesn't have access to tenant, or missing required CSTAR role
 
-```typescript
-@Post('api/gcnotify/v2/send')
-@UseGuards(ApiKeyGuard)
-sendNotification() { }
-```
+**Dependencies**: JWT strategy (Passport), TenantsService, CstarApiClient
+
+---
+
+## Service-to-Service Guard
+
+### NotifyServiceGuard
+
+**Purpose**: Validates backend service-to-service API calls from other government services.
+
+**Applies to**: API endpoints called by backend services (Kong API gateway handles initial OAuth2 client credentials flow).
+
+**Validation Flow**:
+1. Requires `x-tenant-id` header (supplied by calling service)
+2. Extracts JWT from Authorization Bearer header
+3. Decodes JWT manually (no signature validation—Kong gateway already validated)
+4. Validates issuer matches service realm (API gateway realm, NOT frontend)
+5. Extracts client ID from JWT `azp` claim
+6. Looks up tenant by external ID in database
+7. Verifies client_id + tenant_id mapping exists in database (service is authorized to access this tenant)
+
+**Error Responses**:
+- 400: Missing `x-tenant-id` header or tenant doesn't exist
+- 401: Missing/invalid authorization header, invalid issuer, or missing client ID
+- 403: Client is not authorized to access the tenant
+
+**Dependencies**: ConfigService, TenantsService, ClientTenantMappingService
 
 ---
 
-### CstarRoleGuard
+## Admin Guard
 
-**Location:** `backend/src/common/guards/cstar-role.guard.ts`
+### NotifyAdminGuard
 
-**Purpose:** Validates user has required CSTAR roles for tenant-specific authorization. **Always
-calls CSTAR API** to prevent token spoofing.
+**Purpose**: Validates admin users for global (non-tenant-specific) administrative operations.
 
-**How it works:**
+**Applies to**: Admin routes like tenant management and global feature flag configuration.
 
-1. Extracts required roles from `@Roles()` decorator metadata
-2. Extracts user ID from JWT claims (checks: `sub`, `idir_user_guid`, `user_guid`, `id`)
-3. Calls `CstarApiClient.getUserRoles(tenantId, userId)` to fetch authoritative roles
-4. Verifies user has at least one required role
-5. Returns `403 Forbidden` if user lacks role
+**Validation Flow**:
+1. Validates JWT signature via Keycloak JWKS
+2. Validates user has required SSO role (e.g., NOTIFY_ADMIN) via `@Roles()` decorator
+3. Does NOT check CSTAR roles—only SSO roles from JWT `client_roles`
+4. Does NOT require `x-tenant-id` header
 
-**Supported Enums:**
+**Error Responses**:
+- 401: Invalid/missing JWT token
+- 403: User doesn't have required admin role
 
-- `CstarRole.SERVICE_USER` - Frontend service user role (TMS.SERVICE_USER)
-- `CstarRole.TENANT_OWNER` - Frontend tenant owner role (TMS.TENANT_OWNER)
-- `CstarRole.USER_ADMIN` - User admin role (TMS.USER_ADMIN)
-
-**CSTAR API Integration:**
-
-- Endpoint: `GET /api/v1/tenants/{tenantId}/ssousers/{userId}/roles`
-- Response: `{ data: { roles: [{ id, name, description, ... }] } }`
-- Extracts role names: `.map(role => role.name)`
-
-**Security Model:**
-
-- **Always re-validates** against CSTAR API (source of truth)
-- Prevents attackers from using old/revoked JWT tokens
-- Prevents frontend from claiming false roles
-- Requires AuthGuard to be applied first (to populate request.tenant)
-
-**Error Responses:**
-
-- `401 Unauthorized` - User authentication failed or credentials invalid
-- `403 Forbidden` - User lacks required roles for this tenant
-- `404` - User not found in CSTAR
-- `500` - CSTAR API error
-
-**Usage Example (Frontend):**
-
-```typescript
-@Patch('api/v1/frontend/notifysimple/:notificationId')
-@UseGuards(AuthGuard, CstarRoleGuard)
-@Roles(CstarRole.TENANT_OWNER)
-async cancelOrRescheduleNotification(
-  @Req() req: Request,
-  @Param('notificationId') id: string,
-) {
-  const tenant = (req as any).tenant // Attached by AuthGuard
-  return this.service.cancel(tenant.id, id)
-}
-```
-
-**Usage Example (Service Client):**
-
-```typescript
-@Post('api/v1/notifysimple')
-@UseGuards(AuthGuard, CstarRoleGuard)
-@Roles(CstarRole.SERVICE_USER)
-async simpleSend(
-  @Req() req: Request,
-  @Body() request: NotifySimpleRequest,
-) {
-  const tenant = (req as any).tenant // Attached by AuthGuard
-  return this.service.send(tenant.id, request)
-}
-```
-
-**When to Use:**
-
-- Frontend endpoints (with @Roles(CstarRole.SERVICE_USER) or @Roles(CstarRole.TENANT_OWNER))
-- Service client endpoints that need CSTAR role validation
-- Any endpoint that needs tenant-specific role checks
-
-**Important:** CstarRoleGuard is **separate from and independent of** `SSORoleGuard`:
-
-- `CstarRoleGuard` = CSTAR API-based checks (tenant-specific, service/frontend clients)
-- `SSORoleGuard` = JWT-based admin checks (tenant-agnostic, Keycloak roles)
+**Dependencies**: JWT strategy (Passport), Reflector
 
 ---
+
+## Feature Flag Guards
 
 ### FeatureFlagGuard
 
-**Location:** `backend/src/common/guards/feature-flag.guard.ts`
+**Purpose**: Controls access to endpoints based on feature flag status.
 
-**Purpose:** Enables/disables endpoints based on feature flag configuration (tenant-specific or
-global).
+**Applies to**: Endpoints decorated with `@FeatureFlag()` where feature availability is configurable per tenant or globally.
 
-**How it works:**
+**Validation Flow**:
+1. Extracts feature flag code from `@FeatureFlag()` decorator
+2. Determines tenant ID (from `x-tenant-id` header, request.tenant, or query parameter)
+3. Checks feature flag status with precedence: tenant-specific override → global flag → default (false)
+4. Returns 403 if feature is disabled
 
-1. Extracts feature flag name from `@FeatureFlag()` decorator
-2. Queries feature flag service for tenant (or global if no tenant)
-3. Returns `403 Forbidden` if flag disabled
+**Error Responses**:
+- 403: Feature is disabled for the tenant or globally
 
-**Usage Example:**
-
-```typescript
-@Post('api/notifications/inline-attachments')
-@UseGuards(AuthJwtGuard, TenantGuard, FeatureFlagGuard)
-@FeatureFlag('INLINE_ATTACHMENTS')
-sendWithAttachments() { }
-```
+**Dependencies**: Reflector, FeatureFlagService, TenantsService
 
 ---
 
 ### SmsChannelFeatureFlagGuard
 
-**Location:** `backend/src/common/guards/sms-channel-feature-flag.guard.ts`
+**Purpose**: Validates SMS channel availability on multi-channel endpoints.
 
-**Purpose:** Conditional feature flag check for SMS channel endpoints. Only validates flag if SMS
-channel is present in request payload.
+**Applies to**: Endpoints that support multiple notification channels (email, SMS, etc.) where SMS availability is controlled by a feature flag.
 
-**How it works:**
+**Validation Flow**:
+1. Checks if request body includes an `sms` field
+2. If SMS is requested, validates SMS_NOTIFICATIONS feature flag is enabled for the tenant
+3. If SMS is not requested, allows request through without flag validation
 
-1. Checks if request includes SMS channel in payload
-2. If SMS channel present, validates `SMS_CHANNEL` feature flag
-3. If no SMS channel, allows request through (no SMS check needed)
+**Error Responses**:
+- 403: SMS feature is disabled for the tenant
 
-**Usage Example:**
-
-```typescript
-@Post('api/send')
-@UseGuards(AuthJwtGuard, TenantGuard, SmsChannelFeatureFlagGuard)
-send(@Body() sendRequest: SendNotificationRequest) { }
-```
+**Dependencies**: FeatureFlagService, Tenant context (request.tenant)
 
 ---
 
-## Common Guard Combinations
+## External API Credential Guards
 
-### Tenant Context Access
+### ApiKeyGuard
 
-When using `AuthGuard`, the validated tenant entity is automatically attached to the request object
-by the guard:
+**Purpose**: Validates API key credentials for passthrough endpoints to external APIs.
 
-```typescript
-const tenant = (req as any).tenant as Tenant
-```
+**Applies to**: Endpoints that forward requests to external services (e.g., GC Notify).
 
-This contains the full `Tenant` entity with all properties (id, externalId, name, etc.) that was
-looked up and validated by `AuthGuard`. Controllers should access the tenant directly from the
-request rather than using parameter decorators.
+**Validation Flow**:
+1. Checks for Authorization header with `ApiKey-v1` scheme
+2. Validates format: `Authorization: ApiKey-v1 {api-key}`
+3. Validates API key is not empty
+4. Does NOT validate the key value itself (delegated to downstream service)
 
-### Tenant-Aware + CSTAR Role-Based (Frontend/Service Clients)
+**Error Responses**:
+- 401: Missing Authorization header, invalid scheme, or empty API key
 
-```typescript
-@Put('api/v1/frontend/templates/:id')
-@UseGuards(AuthGuard, CstarRoleGuard)
-@Roles(CstarRole.SERVICE_USER)
-updateTemplate() { }
-```
-
-### Super-Admin Endpoints (Tenant-Agnostic, Keycloak Roles)
-
-```typescript
-@Post('api/v1/admin/tenants')
-@UseGuards(SSORoleGuard)
-@Roles(SsoRole.NOTIFY_ADMIN)
-createTenant() { }
-```
-
-### Feature Flag Gated
-
-```typescript
-@Post('api/notifications/beta-feature')
-@UseGuards(AuthGuard, FeatureFlagGuard)
-@FeatureFlag('BETA_FEATURE')
-betaFeature() { }
-```
+**Dependencies**: None
 
 ---
 
-## Authorization Flow Diagram
+## Guard Stack Examples
 
+### Frontend Role-Based Endpoint
 ```
-┌─────────────────────────────────────────────────────────────┐
-│ Incoming Request                                            │
-└────────────────────────┬────────────────────────────────────┘
-                         │
-                         ▼
-┌──────────────────────────────────────┐
-│ 1. Choose Auth Guard                 │
-│    ├─ SSORoleGuard (JWT + role)      │
-│    │  (Admin, tenant-agnostic)       │
-│    │  Validates JWT & Keycloak roles │
-│    │                                  │
-│    └─ AuthGuard (JWT + tenant)       │
-│       (Frontend/Service)             │
-│       Validates JWT & tenant access  │
-│    Throw 401 if auth fails           │
-└──────────────────────┬───────────────┘
-                       │
-                       ▼
-   ┌───────────────────────────────────────┐
-   │ 2. Role-Based Guard (Optional)        │
-   │    (if tenant-specific roles needed)  │
-   │                                       │
-   │    └─ CstarRoleGuard (CSTAR API)      │
-   │       (Frontend/Service clients)      │
-   │       (Always re-validates via API)   │
-   │       Throw 403 if unauthorized       │
-   └──────────────────────┬────────────────┘
-                          │
-                          ▼
-   ┌──────────────────────────────────────┐
-   │ 3. Feature Flag Guards               │
-   │    (Optional, if decorated)          │
-   │    Throw 403 if disabled             │
-   └──────────────────────┬───────────────┘
-                          │
-                          ▼
-   ┌──────────────────────────────────────┐
-   │ ✓ Request Handler                    │
-   │   (All guards passed)                │
-   └──────────────────────────────────────┘
+@UseGuards(NotifyFrontendRoleGuard)
+@Roles('NOTIFY_TEMPLATE_EDITOR')
+async updateTemplate() { }
 ```
+Validates: JWT → tenant access → CSTAR role
+
+### Service-to-Service Endpoint
+```
+@UseGuards(NotifyServiceGuard)
+async serviceNotification() { }
+```
+Validates: JWT (no signature check) → tenant authorization
+
+### Admin Global Operation
+```
+@UseGuards(NotifyAdminGuard)
+@Roles('NOTIFY_ADMIN')
+async createTenant() { }
+```
+Validates: JWT → SSO admin role
+
+### Feature-Controlled Endpoint
+```
+@UseGuards(FeatureFlagGuard)
+@FeatureFlag('ADVANCED_REPORTING')
+async advancedReport() { }
+```
+Validates: Feature flag enabled for tenant
 
 ---
 
-## Testing Guards
+## Authentication Token Flow
 
-### Unit Test Pattern
+### Frontend Authentication (User Login)
+1. User logs in via Keycloak FRONTEND_KEYCLOAK_ISSUER realm
+2. Receives JWT with `iss`, `sub`, `azp`, `idir_user_guid` claims
+3. Frontend includes JWT in Authorization Bearer header and `x-tenant-id` in header
+4. NotifyFrontendRoleGuard validates JWT signature, tenant access, and CSTAR roles
 
-```typescript
-describe('CstarRoleGuard', () => {
-  let guard: CstarRoleGuard
-  let cstarApiClient: CstarApiClient
-
-  beforeEach(() => {
-    // Mock CstarApiClient
-    cstarApiClient = {
-      getUserRoles: jest.fn(),
-    } as any
-    guard = new CstarRoleGuard(cstarApiClient, reflector)
-  })
-
-  it('should allow request if user has role', async () => {
-    jest.spyOn(cstarApiClient, 'getUserRoles').mockResolvedValue(['TMS.ADMIN'])
-
-    const result = await guard.canActivate(mockExecutionContext)
-    expect(result).toBe(true)
-  })
-
-  it('should throw 403 if user lacks role', async () => {
-    jest.spyOn(cstarApiClient, 'getUserRoles').mockResolvedValue(['TMS.USER'])
-
-    expect(() => guard.canActivate(mockExecutionContext)).rejects.toThrow(ForbiddenException)
-  })
-})
-```
+### Service-to-Service Authentication (Kong Gateway)
+1. Backend service requests token from Kong OAuth2 with client credentials
+2. Kong contacts API_GATEWAY_KEYCLOAK_ISSUER realm
+3. Kong receives JWT with `iss`, `azp` (client ID) claims
+4. Kong adds JWT to Authorization Bearer header and `x-tenant-id` in header
+5. NotifyServiceGuard validates JWT issuer and client authorization to tenant
 
 ---
 
-## Security Best Practices
+## Configuration Requirements
 
-1. **Use AuthGuard for multi-tenant endpoints** - Validates JWT and extracts tenant context
-2. **Use SSORoleGuard for super-admin endpoints** - Combined JWT + role validation in single guard
-3. **Use CstarRoleGuard for tenant-specific role checks** - Validates against CSTAR API, not just
-   JWT
-4. **Don't Trust X-Tenant-ID** - AuthGuard validates it against CSTAR for frontend users
-5. **Test Guard Combinations** - Ensure guards work together in correct order
-6. **Log Authorization Decisions** - All guards log access attempts for audit trails
+Guards require the following environment variables:
+
+- `AUTH_NOTIFY_CLIENT_ID`: Client ID for frontend Keycloak (used by NotifyFrontendRoleGuard)
+- `AUTH_FRONTEND_KEYCLOAK_ISSUER`: Frontend realm issuer URL
+- `AUTH_KEYCLOAK_CLIENT_ID`: Generic client ID (used by NotifyAdminGuard)
+- `AUTH_JWT_ISSUER`: JWT issuer (validation in some guards)
+- `AUTH_API_GATEWAY_KEYCLOAK_ISSUER`: API gateway realm issuer URL (used by NotifyServiceGuard)
+- `AUTH_JWKS_URI`: JWKS endpoint for JWT signature validation
 
 ---
 
-## Troubleshooting
+## Common Errors and Debugging
 
-**Issue: "401 Unauthorized" on valid JWT**
+| Error | Cause | Solution |
+|-------|-------|----------|
+| 401 Unauthorized | Missing/invalid JWT | Check Authorization Bearer header has valid token from Keycloak |
+| 403 Forbidden | Client ID mismatch | Verify `azp` claim in JWT matches configured NOTIFY_CLIENT_ID |
+| 403 Forbidden | User not in CSTAR | Verify user is assigned to tenant in CSTAR system |
+| 400 Bad Request | Missing x-tenant-id | Add `x-tenant-id` header to request |
+| 403 Forbidden | Feature disabled | Enable feature flag in database for tenant or globally |
 
-- Verify JWT signature is valid
-- Check JWT expiration time
-- Confirm Keycloak issuer URL matches configuration
+---
 
-**Issue: "403 Forbidden" but user should have access**
+## Decorator Reference
 
-- Verify user has role in CSTAR for selected tenant
-- Check CSTAR API endpoint is accessible
-- Confirm `X-Tenant-ID` header matches user's tenant access
-- Check network/firewall rules for CSTAR connectivity
-
-**Issue: AuthGuard not attaching tenant**
-
-- Verify endpoint uses `@UseGuards(AuthGuard)`
-- Check `X-Tenant-ID` header format (should be CSTAR tenant GUID)
-- Confirm tenant exists in database and has correct `external_id`
-- Verify Kong headers are properly formatted (if Kong authenticated)
-
-**Issue: CstarRoleGuard always returns 403**
-
-- Verify CSTAR API URL is correct (check environment: dev/test/prod)
-- Confirm user exists in CSTAR for this tenant
-- Check CSTAR API authentication (Bearer token)
-- Verify role names match exactly (case-sensitive)
+- `@Public()`: Marks route as publicly accessible (no auth needed)
+- `@UseGuards(Guard)`: Applies guard(s) to route
+- `@Roles('ROLE_NAME')`: Specifies required role(s) for guard validation
+- `@FeatureFlag('FLAG_NAME')`: Specifies feature flag to check with FeatureFlagGuard
