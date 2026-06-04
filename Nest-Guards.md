@@ -1,5 +1,3 @@
-# Backend Guards Documentation
-
 This document describes all authentication and authorization guards used in the Notify backend API.
 
 ## Guard Overview
@@ -9,6 +7,20 @@ Guards enforce authentication and authorization at the request level. They are s
 - **Authentication Guards**: Validate JWT tokens and ensure valid credentials
 - **Authorization Guards**: Validate user roles, permissions, and business logic constraints
 - **Feature Flag Guards**: Control feature availability based on tenant or global settings
+
+---
+
+## Quick Reference
+
+| Guard | Purpose | When to Use | Key Validation |
+|-------|---------|------------|-----------------|
+| **JwtGuard** | Prevent unprotected endpoints | Global guardrail (automatically applied) | Routes must be `@Public()` or have `@UseGuards()` |
+| **NotifyFrontendRoleGuard** | Frontend user auth + RBAC | User-facing endpoints from web/mobile app | JWT signature + tenant access + CSTAR role |
+| **NotifyServiceGuard** | Service-to-service auth | Backend service calls via Kong | JWT issuer + client authorization to tenant |
+| **NotifyAdminGuard** | Admin-only operations | Tenant management, global config | JWT signature + SSO admin role |
+| **FeatureFlagGuard** | Feature flag control | Endpoints with configurable features | Feature flag enabled for tenant/globally |
+| **SmsChannelFeatureFlagGuard** | SMS availability | Multi-channel endpoints (email + SMS) | SMS feature flag enabled if SMS requested |
+| **ApiKeyGuard** | External API credentials | Passthrough endpoints (GC Notify, etc.) | API key header present and formatted correctly |
 
 ---
 
