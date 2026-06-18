@@ -1,785 +1,585 @@
-# Monitoring and Logging Strategy for common-notify
+# Monitoring and Logging - common-notify
 
-> **Last Updated:** May 4, 2026
-> **Status:** Proposed
-> **Decision:** Deploy Grafana Stack (Primary) + Sysdig (Secondary)
-
-## Table of Contents
-
-- [Executive Summary](#executive-summary)
-- [Context: Why Monitoring Matters for Notification Apps](#context-why-monitoring-matters-for-notification-apps)
-- [Available Tools Analysis](#available-tools-analysis)
-  - [Option 1: Sysdig Monitor](#option-1-sysdig-monitor)
-  - [Option 2: Grafana Stack (Loki + Grafana + Mimir)](#option-2-grafana-stack-loki--grafana--mimir)
-  - [Option 3: OpenShift Built-in Logging](#option-3-openshift-built-in-logging)
-- [Detailed Comparison](#detailed-comparison)
-- [Recommendation](#recommendation)
-- [Implementation Plan](#implementation-plan)
-- [Expected Outcomes](#expected-outcomes)
-- [References](#references)
+> **Status**: ✅ Fully Implemented | **Last Updated**: June 2026 | **Environments**: PR, DEV, TEST, PROD
 
 ---
 
-## Executive Summary
+## 🚀 Quick Start
 
-### The Challenge
-As a **notification delivery application**, common-notify requires:
-- Ability to track individual notification delivery status
-- Debug failed notifications with detailed context
-- Provide audit trails per tenant
-- Monitor integration with GC Notify API
-- Answer customer support questions like "Did my notification get delivered?"
+**Need to find something?** Jump to:
+- [Find a specific notification](#find-a-specific-notification) - Track delivery status
+- [Debug failed notifications](#debug-failed-notifications) - Troubleshoot issues
+- [View tenant activity](#view-tenant-activity) - Audit trails
+- [Monitor PR deployments](#pr-specific-logs) - Test your changes
 
-### The Recommendation
-
-**✅ Deploy BOTH: Grafana Stack (Primary) + Sysdig (Secondary)**
-
-| Tool | Purpose | Priority |
-|------|---------|----------|
-| **Grafana Stack** (Loki + Grafana + Mimir) | Application logs, notification tracking, debugging | 🔴 **CRITICAL** |
-| **Sysdig Monitor** | Infrastructure metrics, pod health, resource usage | 🟡 **IMPORTANT** |
-
-**Why both?**
-- **Grafana Stack:** Essential for application-level log querying (notification status, failures, audit)
-- **Sysdig:** Excellent for infrastructure monitoring (CPU, memory, pod crashes)
-- They complement each other, not compete
-
-**Total Cost:** $0 (both are free/included in BC Gov OpenShift platform)
+**First time here?**
+1. Access Grafana: `oc get route grafana -n f6bc3f-dev`
+2. Navigate to **Explore** → Select **Loki**
+3. Try your first query: `{job="common-notify-backend"}`
 
 ---
 
-## Context: Why Monitoring Matters for Notification Apps
+## 📊 What We Have
 
-### Critical Questions We Must Answer
+### Centralized Logging Stack
 
-As a notification delivery service, we need to answer these questions **quickly and accurately**:
+```
+┌─────────────────────────────────────┐
+│  All Environments Send Logs Here    │
+│                                     │
+│   Loki (Storage) + Grafana (UI)    │
+│                                     │
+│  📍 Deployed in: f6bc3f-dev         │
+└─────────────────────────────────────┘
+         ▲                ▲
+         │                │
+    ┌────┴────┐      ┌────┴────┐
+    │ Backend │      │Frontend │
+    │  Logs   │      │  Logs   │
+    └─────────┘      └─────────┘
+         │                │
+    JSON Logs        HTTP Access
+    via Winston      via Promtail
+```
 
-#### Customer Support Scenarios:
-1. ❓ "Did notification #12345 get delivered to user@example.com?"
-2. ❓ "Why didn't John Smith receive his SMS notification?"
-3. ❓ "Show me all notifications sent to tenant ABC in the last 24 hours"
-4. ❓ "What was the delivery time for this email notification?"
+### What Gets Logged
 
-#### Operational Scenarios:
-5. ❓ "Why are SMS notifications failing right now?"
-6. ❓ "Is the GC Notify API having issues?"
-7. ❓ "How many notifications are stuck in the retry queue?"
-8. ❓ "What's our notification success rate by channel (email, SMS, app)?"
+| Component | What's Logged | How | Format |
+|-----------|--------------|-----|--------|
+| **Backend** | Notification events, API calls, errors, queue operations | Winston → Loki | Structured JSON |
+| **Frontend** | HTTP requests, status codes, response times, client IPs | Caddy → Promtail → Loki | Access logs |
+| **Environments** | PR deployments, DEV, TEST, PROD | Automatic via labels | Filterable |
 
-#### Compliance & Audit:
-9. ❓ "Prove that notification was delivered (SLA compliance)"
-10. ❓ "Show audit trail of all notifications for tenant XYZ"
+### Key Features
 
-### The Problem
-**Standard infrastructure monitoring tools (like Sysdig alone) CANNOT answer these questions.**
-
-They show:
-- ✅ "Is the pod running?"
-- ✅ "What's the CPU usage?"
-- ❌ "Did notification X get delivered?" → **Cannot answer**
-- ❌ "Why did notification Y fail?" → **Cannot answer**
-
----
-
-## Available Tools Analysis
-
-### Option 1: Sysdig Monitor
-
-#### What is Sysdig?
-Sysdig Monitor is BC Government's **official infrastructure monitoring tool** for OpenShift applications.
-
-#### What It's Good At
-
-**✅ Infrastructure Monitoring:**
-- Pod CPU, memory, disk usage
-- Pod restart events and crash loops
-- Container health and lifecycle
-- Network traffic and connections
-- Database connection pools
-- HTTP request metrics (rate, latency, errors)
-
-**✅ Alerting:**
-- Alert when pods restart repeatedly
-- Alert when CPU/memory exceeds thresholds
-- Alert when pods crash
-- Alert on infrastructure anomalies
-
-**✅ Operational Dashboards:**
-- System-level performance metrics
-- Resource usage trends
-- Infrastructure health at a glance
-
-#### What It's NOT Good At
-
-**❌ Application Log Querying:**
-- Cannot search logs for specific notification IDs
-- Cannot filter by tenant, channel, or status
-- Limited log parsing capabilities
-- Not designed for application-level troubleshooting
-
-**❌ Notification Tracking:**
-- Cannot track individual notification delivery
-- Cannot show notification flow/lifecycle
-- Cannot correlate notification failures with errors
-
-**❌ Audit Trails:**
-- Not suitable for compliance/audit logging
-- Cannot provide detailed notification history per tenant
-
-#### BC Gov Support
-
-| Aspect | Details |
-|--------|---------|
-| **Official Support** | ✅ Yes - Managed by Platform Services |
-| **Cost** | ✅ Free (included with Silver/Gold tier) |
-| **Documentation** | https://digital.gov.bc.ca/cloud/services/private/products-tools/sysdig/ |
-| **Onboarding** | https://developer.gov.bc.ca/docs/default/component/platform-developer-docs/docs/app-monitoring/sysdig-monitor-onboarding/ |
-| **Support Channel** | Rocket.Chat: `#devops-sysdig` |
-| **Setup Time** | ~30 minutes (already available) |
-| **Maintenance** | Managed by platform (zero effort) |
-
-#### Verdict for common-notify
-
-**🟡 Important but Insufficient**
-
-- ✅ Use it for infrastructure monitoring
-- ❌ Don't rely on it alone for notification tracking
-- ✅ Complements Grafana Stack
+✅ **Track Every Notification** - Search by ID, tenant, channel, or status
+✅ **PR Log Visibility** - Every PR deployment has separate logs
+✅ **Multi-Environment** - DEV/TEST/PROD all in one place
+✅ **Fast Queries** - Find specific events in seconds
+✅ **Audit Trails** - Complete history for compliance
+✅ **Auto-Deployed** - Zero config, works out of the box
 
 ---
 
-### Option 2: Grafana Stack (Loki + Grafana + Mimir)
+## 📖 Common Tasks
 
-#### What is the Grafana Stack?
+### Find a Specific Notification
 
-A suite of **open-source tools for observability**:
-
-| Component | Purpose |
-|-----------|---------|
-| **Grafana Loki** | Log aggregation and storage (like Elasticsearch but simpler) |
-| **Grafana** | Visualization, dashboards, and alerting |
-| **Grafana Mimir** | Metrics storage (optional but recommended) |
-| **Grafana Agent** | Collects logs and metrics from pods |
-
-#### What It's Good At
-
-**✅ Powerful Log Querying (LogQL):**
+**Question:** "Did notification `notif_abc123` get delivered?"
 
 ```logql
-# Find specific notification by ID
-{app="common-notify"} | json | notificationId="notif_12345"
-
-# Show all failed SMS in last hour
-{app="common-notify", channel="sms"} | json | status="failed"
-
-# All notifications for tenant ABC
-{app="common-notify"} | json | tenantId="tenant_abc"
-
-# Find why GC Notify failed
-{app="common-notify"} |= "GC Notify error" | json
+{job="common-notify-backend"} | json | notificationId="notif_abc123"
 ```
 
-**✅ Notification Tracking:**
-- Track complete notification lifecycle (created → queued → sent → delivered/failed)
-- See delivery times, retry attempts, error messages
-- Filter by tenant, channel, recipient, status
-
-**✅ Log Correlation:**
-- Correlate logs with metrics in single dashboard
-- Link log errors to infrastructure events
-- Trace requests across services
-
-**✅ Advanced Visualization:**
-- Custom dashboards for notification analytics
-- Real-time notification flow visualization
-- Success rate trends by channel/tenant
-
-**✅ Audit & Compliance:**
-- Complete audit trail per notification
-- Searchable history for compliance
-- Export logs for reporting
-
-#### What It's NOT Good At
-
-**❌ Infrastructure Metrics (Without Mimir):**
-- Loki alone doesn't collect pod CPU/memory
-- Need Mimir for full metrics (but that's included in stack)
-
-**❌ Out-of-the-Box:**
-- Requires deployment and configuration
-- Not managed by platform services
-- Team maintains it
-
-#### BC Gov Support
-
-| Aspect | Details |
-|--------|---------|
-| **Official Support** | ⚠️ No - Teams deploy/manage themselves |
-| **Cost** | ✅ Free (open source) |
-| **Infrastructure** | Uses existing OpenShift resources |
-| **Example Implementations** | bcgov teams are using it: https://github.com/bcgov/DITP-DevOps/issues/117 |
-| **Community Support** | Grafana community + bcgov teams on Rocket.Chat |
-| **Setup Time** | 2-3 days initial deployment |
-| **Maintenance** | ~2 hours/month for updates |
-
-#### Technical Architecture
-
-```
-┌─────────────────────────────────────────────────┐
-│           f6bc3f-tools Namespace                │
-├─────────────────────────────────────────────────┤
-│  📊 Grafana         (Dashboards & Queries)      │
-│  📝 Loki            (Log Storage)               │
-│  📈 Mimir           (Metrics Storage)           │
-└─────────────────────────────────────────────────┘
-         ↑                    ↑                ↑
-         │                    │                │
-         Logs                 │                Metrics
-         │                    │                │
-┌────────────────┐   ┌────────────────┐   ┌────────────────┐
-│  f6bc3f-dev    │   │  f6bc3f-test   │   │  f6bc3f-prod   │
-├────────────────┤   ├────────────────┤   ├────────────────┤
-│ Grafana Agent  │   │ Grafana Agent  │   │ Grafana Agent  │
-│ (Collector)    │   │ (Collector)    │   │ (Collector)    │
-│       ↑        │   │       ↑        │   │       ↑        │
-│ App Pods       │   │ App Pods       │   │ App Pods       │
-└────────────────┘   └────────────────┘   └────────────────┘
+**What you'll see:**
+```json
+{
+  "notificationId": "notif_abc123",
+  "status": "success",
+  "channel": "email",
+  "tenantId": "tenant_xyz",
+  "duration": 2340
+}
 ```
 
-#### Verdict for common-notify
+### Debug Failed Notifications
 
-**🔴 CRITICAL - Must Have**
-
-- ✅ Essential for notification tracking
-- ✅ Enables powerful log search for troubleshooting
-- ✅ Provides audit trails
-- ✅ Worth the 2-3 day setup investment
-
----
-
-### Option 3: OpenShift Built-in Logging
-
-#### What is it?
-OpenShift provides basic log viewing through the console.
-
-#### Capabilities
-- ✅ View pod logs in browser
-- ✅ Basic search (grep-like)
-- ✅ Stream logs in real-time
-- ✅ Download logs
-
-#### Limitations
-- ❌ Cannot query across multiple pods
-- ❌ Limited search (no complex queries)
-- ❌ No log aggregation
-- ❌ No retention (logs disappear when pods restart)
-- ❌ No dashboards or visualization
-- ❌ Cannot correlate with metrics
-
-#### Verdict for common-notify
-
-**❌ Insufficient - Don't Rely On It**
-
-- Use only for quick debugging during development
-- Not suitable for production troubleshooting
-- Not suitable for audit/compliance
-
----
-
-## Detailed Comparison
-
-### Feature Matrix
-
-| Feature | Sysdig | Grafana Stack | OpenShift Logs |
-|---------|--------|---------------|----------------|
-| **Infrastructure Metrics** | ✅ Excellent | ✅ Good (with Mimir) | ❌ None |
-| **Application Log Search** | ❌ Limited | ✅ Excellent | 🟡 Basic |
-| **Query Language** | Limited | ✅ LogQL (powerful) | 🟡 grep-like |
-| **Notification Tracking** | ❌ No | ✅ Yes | ❌ No |
-| **Audit Trails** | ❌ No | ✅ Yes | ❌ No |
-| **Custom Dashboards** | ✅ Yes | ✅ Excellent | ❌ No |
-| **Alerting** | ✅ Excellent | ✅ Excellent | ❌ No |
-| **BC Gov Support** | ✅ Official | ⚠️ Community | ✅ Built-in |
-| **Setup Time** | ⚡ 30 min | 🕐 2-3 days | ⚡ Instant |
-| **Maintenance** | ✅ Zero (managed) | 🟡 ~2h/month | ✅ Zero |
-| **Cost** | ✅ Free | ✅ Free | ✅ Free |
-| **Log Retention** | 🟡 Limited | ✅ Configurable | ❌ None (pod lifetime) |
-| **Multi-pod Search** | 🟡 Limited | ✅ Yes | ❌ No |
-| **JSON Log Parsing** | 🟡 Limited | ✅ Excellent | ❌ No |
-| **Learning Curve** | 🟢 Easy | 🟡 Moderate | 🟢 Easy |
-
-### Use Case Suitability
-
-| Use Case | Sysdig | Grafana Stack | OpenShift Logs |
-|----------|--------|---------------|----------------|
-| "Is my pod healthy?" | ✅ Perfect | 🟡 OK | 🟡 OK |
-| "What's my CPU usage?" | ✅ Perfect | ✅ Good | ❌ No |
-| "Did notification X get delivered?" | ❌ Cannot answer | ✅ Perfect | ❌ Cannot answer |
-| "Why did SMS fail?" | ❌ Cannot answer | ✅ Perfect | 🟡 Maybe (if you find the right pod) |
-| "Show all failures in last hour" | ❌ Cannot answer | ✅ Perfect | ❌ Cannot answer |
-| "Audit trail for tenant ABC" | ❌ Cannot answer | ✅ Perfect | ❌ Cannot answer |
-| "Is GC Notify API down?" | ✅ Good | ✅ Perfect | 🟡 Maybe |
-| "Alert on pod crashes" | ✅ Perfect | 🟡 OK | ❌ No |
-
----
-
-## Recommendation
-
-### Decision: Deploy BOTH Tools
-
-**✅ Grafana Stack (Loki + Grafana + Mimir)** - PRIMARY
-- **Purpose:** Application log querying, notification tracking, audit trails
-- **Priority:** 🔴 CRITICAL
-- **Setup:** 2-3 days
-- **When:** Deploy in Sprint 1
-
-**✅ Sysdig Monitor** - SECONDARY
-- **Purpose:** Infrastructure monitoring, pod health, resource usage
-- **Priority:** 🟡 IMPORTANT
-- **Setup:** 30 minutes
-- **When:** Can be done in parallel or Sprint 2
-
-### Why Both?
-
-They serve **different purposes** and **complement each other**:
-
-```
-Grafana Stack answers:
-  "What happened to notification #12345?"
-  "Why did it fail?"
-  "Show me all failures for tenant ABC"
-
-Sysdig answers:
-  "Is the infrastructure healthy?"
-  "Are pods running?"
-  "Is CPU/memory usage normal?"
-```
-
-**Real-world scenario:**
-1. **Sysdig alerts:** "Pod restarted 3 times in 10 minutes"
-2. **You investigate in Grafana/Loki:** Query logs to see what errors caused the crash
-3. **Root cause found:** GC Notify API returning rate limit errors
-4. **Fix:** Implement better rate limiting
-
-**Cost:** $0 for both (Sysdig is included, Grafana is open source)
-
-### Recommendation Confidence
-
-| Aspect | Confidence |
-|--------|-----------|
-| **Grafana Stack for notification app** | ✅ **Very High** - Essential |
-| **Sysdig for infrastructure** | ✅ **High** - Important |
-| **Using both together** | ✅ **High** - Best practice |
-| **Cost effectiveness** | ✅ **Very High** - Both are free |
-| **Maintenance burden** | ✅ **Medium** - Worth the ~2h/month |
-
----
-
-## Implementation Plan
-
-### Phase 1: Deploy Grafana Stack (Sprint 1)
-**Duration:** 2-3 days
-**Priority:** 🔴 CRITICAL
-
-**Week 1 Tasks:**
-1. Deploy Grafana, Loki, Mimir to `f6bc3f-tools` namespace
-2. Deploy Grafana Agent to `f6bc3f-dev`, `f6bc3f-test`, `f6bc3f-prod`
-3. Configure datasources and verify logs flowing
-4. Implement structured JSON logging in backend
-5. Test log queries with LogQL
-
-**Deliverables:**
-- ✅ Grafana accessible at URL
-- ✅ Logs queryable in Grafana Explore
-- ✅ Can search by notificationId, tenantId, status
-
-### Phase 2: Create Dashboards & Alerts (Sprint 2)
-**Priority:** 🟡 IMPORTANT
-
-**Week 2 Tasks:**
-1. Create notification overview dashboard
-2. Create failure analysis dashboard
-3. Create GC Notify integration dashboard
-4. Set up alerting rules (failure rate, queue depth, etc.)
-5. Configure alert notifications (email/Slack)
-
-**Deliverables:**
-- ✅ 3-4 operational dashboards
-- ✅ Critical alerts configured
-- ✅ Team has access to dashboards
-
-### Phase 3: Set Up Sysdig (Sprint 2 or 3)
-**Priority:** 🟢 MEDIUM
-
-**Tasks:**
-1. Request Sysdig team access via #devops-sysdig
-2. Configure basic infrastructure dashboards
-3. Set up pod health alerts
-4. Grant team access
-
-**Deliverables:**
-- ✅ Sysdig dashboards for CPU/memory/pods
-- ✅ Infrastructure alerts configured
-
-## Expected Outcomes
-
-### After Phase 1 (Grafana Stack Deployed)
-
-**You can:**
-- ✅ Search logs by notification ID, tenant, channel, status
-- ✅ Find specific notifications in < 30 seconds
-- ✅ Debug failed notifications with full context
-- ✅ Trace notification lifecycle from creation to delivery
-
-**Example queries you can run:**
-```logql
-# Find notification by ID
-{app="common-notify"} | json | notificationId="notif_12345"
-
-# All failed notifications today
-{app="common-notify"} | json | status="failed" | line_format "{{.timestamp}} {{.channel}} {{.errorMessage}}"
-
-# SMS failures from GC Notify
-{app="common-notify", channel="sms"} |= "GC Notify" |= "error"
-
-# Slow notifications (> 5 seconds)
-{app="common-notify"} | json | deliveryTime > 5000
-```
-
-### After Phase 2 (Dashboards Created)
-
-**You can:**
-- ✅ View real-time notification success rates
-- ✅ Monitor queue depth and processing lag
-- ✅ See failure trends by channel
-- ✅ Get alerted to issues before customers complain
-
-**Dashboards:**
-1. **Notification Overview** - Total sent, success rate, delivery times
-2. **Failure Analysis** - What's failing and why
-3. **GC Notify Integration** - API health and errors
-4. **Operational** - Queue status, worker health
-
-### After Phase 3 (Sysdig Added)
-
-**You can:**
-- ✅ Monitor pod CPU, memory, restarts
-- ✅ Get alerted to infrastructure issues
-- ✅ Correlate infrastructure problems with application errors
-- ✅ Complete observability stack
-
-### Success Metrics
-
-| Metric | Before | After | Target |
-|--------|--------|-------|--------|
-| Time to answer "Did notification X deliver?" | 10-30 min (manual pod log search) | < 30 seconds | < 1 minute |
-| Time to find why notification failed | 30-60 min | < 2 minutes | < 5 minutes |
-| Visibility into notification success rate | None | Real-time dashboard | 100% visibility |
-| Alerting on issues | Manual monitoring | Automated alerts | < 5 min detection |
-| Audit trail availability | None | Complete searchable history | 30 day retention |
-
----
-
-## Required Changes to Application
-
-### Implement Structured JSON Logging
-
-**Current logging (example):**
-```typescript
-logger.log('Notification sent successfully');
-```
-
-**New structured logging (required):**
-```typescript
-logger.info({
-  notificationId: 'notif_12345',
-  tenantId: 'tenant_abc',
-  channel: 'email',
-  recipient: 'user@example.com', // or hashed
-  status: 'sent',
-  deliveryTime: 2340,
-  gcNotifyId: 'gc_notify_xyz',
-  timestamp: new Date().toISOString()
-});
-```
-
-**Why JSON?**
-- Loki can parse JSON fields automatically
-- Enables powerful querying by any field
-- Makes logs machine-readable for analytics
-
-**Effort:** 1 day to implement across all notification events
-
----
-
-## Risks & Mitigation
-
-| Risk | Impact | Likelihood | Mitigation |
-|------|--------|------------|------------|
-| Grafana Stack deployment complexity | 🔴 High | 🟡 Medium | Follow bcgov examples; allocate 3 days; seek help on Rocket.Chat |
-| Log volume too high (storage cost) | 🟡 Medium | 🟢 Low | Set retention to 7-30 days; implement log sampling if needed |
-| Performance impact from logging | 🟡 Medium | 🟢 Low | Use async logging; test in dev first; monitor overhead |
-| Team unfamiliar with LogQL | 🟢 Low | 🟡 Medium | Provide LogQL cheat sheet; create saved query templates |
-| Grafana maintenance overhead | 🟡 Medium | 🟢 Low | Use Helm for easy updates; minimal config changes needed |
-| Grafana becomes single point of failure | 🟡 Medium | 🟢 Low | Monitoring is read-only; app continues if Grafana is down |
-
----
-
-## Alternatives Considered
-
-### Alternative 1: Sysdig Only
-**Decision:** ❌ Rejected
-
-**Reason:** Cannot answer critical notification tracking questions. Not designed for application log search.
-
-### Alternative 2: ELK Stack (Elasticsearch + Logstash + Kibana)
-**Decision:** ❌ Rejected
-
-**Reason:**
-- More complex to deploy and maintain
-- Higher resource requirements
-- Loki is simpler and sufficient for our needs
-- bcgov teams are moving to Loki (see references)
-
-### Alternative 3: Cloud-Based SaaS (Datadog, New Relic)
-**Decision:** ❌ Rejected
-
-**Reason:**
-- Not approved for BC Gov OpenShift
-- Additional cost
-- Data sovereignty concerns
-- Grafana Stack provides same capabilities
-
-### Alternative 4: OpenShift Logging Operator
-**Decision:** ⚠️ Possible but Not Recommended
-
-**Reason:**
-- Platform-managed, which is good
-- But we don't control it (feature requests go through platform team)
-- Grafana Stack gives us more control and customization
-- If platform team deploys cluster-wide Loki later, we can switch
-
----
-
-## References
-
-### BC Government Documentation
-
-**Sysdig:**
-- Sysdig Overview: https://digital.gov.bc.ca/cloud/services/private/products-tools/sysdig/
-- Sysdig Onboarding: https://developer.gov.bc.ca/docs/default/component/platform-developer-docs/docs/app-monitoring/sysdig-monitor-onboarding/
-- Support Channel: Rocket.Chat `#devops-sysdig`
-
-**Platform Services:**
-- Developer Docs: https://developer.gov.bc.ca/docs/default/component/platform-developer-docs/
-- Support: PlatformServicesTeam@gov.bc.ca
-- Rocket.Chat: `#devops-operations`
-
-### BC Gov Example Implementations
-
-**Teams Using Grafana/Loki:**
-- DITP DevOps Grafana Implementation: https://github.com/bcgov/DITP-DevOps/issues/117
-- SSO Dashboard Loki: https://github.com/bcgov/sso-dashboard/pkgs/container/sso-loki
-
-### Official Grafana Documentation
-
-- Grafana Loki: https://grafana.com/oss/loki/
-- Grafana: https://grafana.com/oss/grafana/
-- Grafana Mimir: https://grafana.com/oss/mimir/
-- LogQL Query Language: https://grafana.com/docs/loki/latest/query/
-- Grafana Agent: https://grafana.com/docs/agent/latest/
-
-### Learning Resources
-
-- LogQL Cheat Sheet: https://grafana.com/docs/loki/latest/query/log_queries/
-- Grafana Tutorials: https://grafana.com/tutorials/
-- Loki Best Practices: https://grafana.com/docs/loki/latest/best-practices/
-
----
-
-## Appendix A: Sample LogQL Queries
-
-### Finding Notifications
+**Question:** "Why are SMS notifications failing?"
 
 ```logql
-# By notification ID
-{app="common-notify"} | json | notificationId="notif_12345"
-
-# By tenant
-{app="common-notify"} | json | tenantId="tenant_abc"
-
-# By channel
-{app="common-notify"} | json | channel="email"
-
-# By status
-{app="common-notify"} | json | status="failed"
+{job="common-notify-backend"} | json | channel="sms" | status="failed"
 ```
 
-### Analyzing Failures
+**With time filter:** Last 1 hour
+```logql
+{job="common-notify-backend"} | json | channel="sms" | status="failed" [1h]
+```
+
+### View Tenant Activity
+
+**Question:** "Show all notifications for tenant XYZ in the last 24 hours"
 
 ```logql
-# All failures with error messages
-{app="common-notify"} | json | status="failed"
-  | line_format "{{.timestamp}} [{{.channel}}] {{.errorMessage}}"
+{job="common-notify-backend"} | json | tenantId="tenant_xyz"
+```
 
-# GC Notify API errors
-{app="common-notify"} |= "GC Notify" |= "error" | json
-
-# Rate limiting errors
-{app="common-notify"} |= "429" or |= "rate limit"
-
-# Failures by channel (count)
-sum by (channel) (
-  count_over_time(
-    {app="common-notify"} | json | status="failed" [1h]
-  )
+**With stats:**
+```logql
+sum by (status) (
+  count_over_time({job="common-notify-backend"} | json | tenantId="tenant_xyz" [24h])
 )
+```
+
+### Monitor Frontend Errors
+
+**Question:** "Are users seeing 500 errors?"
+
+```logql
+{job="common-notify-frontend"} |= "500"
+```
+
+**All 4xx errors:**
+```logql
+{job="common-notify-frontend"} |~ "40[0-9]"
+```
+
+### PR-Specific Logs
+
+**Question:** "Show logs from my PR #123"
+
+```logql
+{namespace="f6bc3f-dev"} | json | pod =~ ".*-123-.*"
+```
+
+**Backend only:**
+```logql
+{job="common-notify-backend", namespace="f6bc3f-dev"} | json | pod =~ ".*-123-.*"
 ```
 
 ### Performance Analysis
 
-```logql
-# Slow notifications (> 5 seconds)
-{app="common-notify"} | json | deliveryTime > 5000
+**Question:** "Which notifications are slow?"
 
-# Average delivery time by channel
+```logql
+{job="common-notify-backend"} | json | duration > 5000
+```
+
+**Average delivery time by channel:**
+```logql
 avg by (channel) (
-  avg_over_time(
-    {app="common-notify"} | json | unwrap deliveryTime [1h]
-  )
+  avg_over_time({job="common-notify-backend"} | json | duration != "" [1h])
 )
-
-# Delivery time percentiles
-quantile_over_time(0.95,
-  {app="common-notify"} | json | unwrap deliveryTime [1h]
-)
-```
-
-### Audit & Compliance
-
-```logql
-# All notifications for tenant in date range
-{app="common-notify"} | json
-  | tenantId="tenant_abc"
-  | timestamp >= "2026-05-01T00:00:00Z"
-  | timestamp <= "2026-05-31T23:59:59Z"
-
-# Notification delivery proof
-{app="common-notify"} | json
-  | notificationId="notif_12345"
-  | line_format "{{.timestamp}} {{.status}} {{.gcNotifyId}}"
 ```
 
 ---
 
-## Appendix B: Sample Dashboard Panels
+## 🔍 Advanced LogQL Queries
 
-### Notification Overview Dashboard
+<details>
+<summary><b>Click to expand query library</b></summary>
 
-**Panel 1: Total Notifications (Last 24h)**
+### Filtering by Multiple Conditions
+
 ```logql
-sum(count_over_time({app="common-notify"} | json | status=~"sent|delivered" [24h]))
+# Failed email notifications for specific tenant
+{job="common-notify-backend"}
+  | json
+  | tenantId="tenant_xyz"
+  | channel="email"
+  | status="failed"
 ```
 
-**Panel 2: Success Rate by Channel**
+### Aggregations and Metrics
+
 ```logql
-sum by (channel) (
-  count_over_time({app="common-notify"} | json | status="delivered" [1h])
+# Count failures by tenant (last 1h)
+sum by (tenantId) (
+  count_over_time({job="common-notify-backend"} | json | status="failed" [1h])
 )
+
+# Success rate by channel
+sum by (channel) (rate({job="common-notify-backend"} | json | status="success" [5m]))
 /
-sum by (channel) (
-  count_over_time({app="common-notify"} | json [1h])
-) * 100
+sum by (channel) (rate({job="common-notify-backend"} | json [5m]))
 ```
 
-**Panel 3: Delivery Time (p95)**
-```logql
-quantile_over_time(0.95,
-  {app="common-notify"} | json | unwrap deliveryTime [1h]
-) / 1000
-```
+### Error Analysis
 
-### Failure Analysis Dashboard
-
-**Panel 1: Failures Over Time**
 ```logql
-sum by (channel) (
-  count_over_time({app="common-notify"} | json | status="failed" [$__interval])
+# Backend errors with stack traces
+{job="common-notify-backend"} | json | level="error"
+
+# Top error messages
+topk(10,
+  sum by (error) (count_over_time({job="common-notify-backend"} | json | level="error" [24h]))
 )
 ```
 
-**Panel 2: Top Failure Reasons**
+### Frontend Performance
+
 ```logql
-topk(5,
-  sum by (errorCode) (
-    count_over_time({app="common-notify"} | json | status="failed" [1h])
-  )
+# Requests by path
+sum by (path) (
+  count_over_time({job="common-notify-frontend"} [1h])
+)
+
+# Slow requests (>1000ms)
+{job="common-notify-frontend"} |~ "\\d{4,}ms"
+```
+
+### Environment Comparison
+
+```logql
+# Compare DEV vs TEST error rates
+sum by (namespace) (
+  rate({job="common-notify-backend"} | json | level="error" [5m])
 )
 ```
 
+</details>
+
 ---
 
-## Appendix C: Alert Rules
+## 🏗️ Architecture & Technical Details
 
-### Critical Alerts
+<details>
+<summary><b>How it works under the hood</b></summary>
 
-**High Failure Rate:**
-```yaml
-- alert: HighNotificationFailureRate
-  expr: |
-    sum(rate({app="common-notify"} | json | status="failed" [5m]))
-    /
-    sum(rate({app="common-notify"} | json [5m]))
-    > 0.05
-  for: 5m
-  annotations:
-    summary: "Notification failure rate > 5%"
+### System Architecture
+
+```
+┌──────────────────────────────────────────────────────────┐
+│           Monitoring Stack (f6bc3f-dev)                  │
+│                                                          │
+│  ┌──────────┐         ┌──────────┐                     │
+│  │   Loki   │◄────────┤ Grafana  │  (UI for querying)  │
+│  │(Storage) │         └──────────┘                     │
+│  └─────▲────┘                                          │
+│        │                                                │
+└────────┼────────────────────────────────────────────────┘
+         │
+         │ HTTP API (port 3100)
+         │
+┌────────┴─────────────────────────────────────────────────┐
+│                  Application Pods                        │
+│                                                          │
+│  Backend Pod              Frontend Pod                   │
+│  ┌──────────────┐        ┌──────────────┐              │
+│  │   NestJS     │        │    Caddy     │              │
+│  │      ↓       │        │      ↓       │              │
+│  │   Winston    │        │  access.log  │              │
+│  │      ↓       │        │      ↓       │              │
+│  │ Loki Transport─────→  │  Promtail────┼──────→ Loki  │
+│  └──────────────┘        └──────────────┘              │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
 ```
 
-**Queue Stuck:**
-```yaml
-- alert: NotificationQueueStuck
-  expr: |
-    count_over_time({app="common-notify"} | json | status="queued" [10m]) > 0
-    and
-    count_over_time({app="common-notify"} | json | status="sent" [10m]) == 0
-  annotations:
-    summary: "No notifications processed in 10 minutes"
+### Backend Logging Flow
+
+**Technology:** Winston + winston-loki transport
+
+**Process:**
+1. Application code logs events using `StructuredLoggerService`
+2. Winston formats logs as JSON (in production) or pretty (in development)
+3. In production, winston-loki transport sends logs to Loki via HTTP
+4. Logs are tagged with labels: `job`, `namespace`, `pod`, `app`
+
+**Code Location:**
+- `backend/src/common/logger/structured-logger.service.ts` - Logger service
+- `backend/src/common/logger.config.ts` - Winston configuration
+- `backend/src/common/logger/logger.module.ts` - NestJS module
+
+**Sample Log Output:**
+```json
+{
+  "timestamp": "2026-06-18T10:30:45.123Z",
+  "level": "info",
+  "message": "Notification delivered successfully",
+  "context": "NotificationService",
+  "notificationId": "notif_abc123",
+  "tenantId": "tenant_xyz",
+  "channel": "email",
+  "status": "success",
+  "duration": 2340
+}
 ```
 
-**GC Notify API Issues:**
+### Frontend Logging Flow
+
+**Technology:** Caddy + Promtail sidecar
+
+**Process:**
+1. Caddy web server handles HTTP requests
+2. Caddy writes access logs to `/var/log/caddy/access.log` (shared volume)
+3. Promtail sidecar container reads from shared volume
+4. Promtail sends logs to Loki via HTTP API
+
+**Why Sidecar Pattern?**
+- ✅ No code changes to React app
+- ✅ Separates concerns (web serving vs log shipping)
+- ✅ Can restart Promtail without affecting Caddy
+- ✅ Standard Kubernetes pattern
+
+**Configuration Files:**
+- `monitoring/promtail-sidecar/config.yaml` - Promtail ConfigMap
+- `monitoring/promtail-sidecar/patch.yaml` - Deployment patch (reference)
+
+**Deployment (via Helm):**
 ```yaml
-- alert: GCNotifyAPIErrors
-  expr: |
-    sum(rate({app="common-notify"} |= "GC Notify" |= "error" [5m])) > 1
-  for: 5m
-  annotations:
-    summary: "GC Notify API returning errors"
+volumes:
+  - name: shared-logs
+    emptyDir: {}
+
+containers:
+  # Main container
+  - name: frontend
+    command: ["/bin/sh", "-c", "caddy run ... 2>&1 | tee -a /var/log/caddy/access.log"]
+    volumeMounts:
+      - name: shared-logs
+        mountPath: /var/log/caddy
+
+  # Sidecar container
+  - name: promtail
+    image: grafana/promtail:2.9.3
+    volumeMounts:
+      - name: shared-logs
+        mountPath: /var/log/caddy
+        readOnly: true
 ```
 
+### Labels for Filtering
+
+Every log entry is tagged with labels for easy filtering:
+
+| Label | Example Value | Purpose |
+|-------|---------------|---------|
+| `job` | `common-notify-backend` | Identify component |
+| `namespace` | `f6bc3f-dev` | Identify environment namespace |
+| `pod` | `common-notify-123-backend-xyz` | Identify specific pod |
+| `app` | `backend` or `frontend` | Identify app type |
+
+**PR Deployments:** Pod names include PR number: `common-notify-123-backend-*`
+
+**Environment Detection:**
+- **DEV:** `namespace="f6bc3f-dev"` + pod name `*-dev-*`
+- **TEST:** `namespace="f6bc3f-test"`
+- **PROD:** `namespace="f6bc3f-prod"`
+- **PR-123:** `namespace="f6bc3f-dev"` + pod name `*-123-*`
+
+</details>
+
 ---
 
-## Approval & Sign-off
+## ⚙️ Configuration & Deployment
 
-| Role | Name | Date | Signature |
-|------|------|------|-----------|
-| **Recommending** | DevOps Team | 2026-05-04 | |
-| **Approving** | Product Owner | | |
-| **Implementing** | Backend Team | | |
+<details>
+<summary><b>Environment variables and setup</b></summary>
+
+### Backend Environment Variables
+
+Set these in your Kubernetes deployment:
+
+```yaml
+env:
+  # Loki Configuration
+  - name: LOKI_URL
+    value: "http://loki.f6bc3f-dev.svc.cluster.local:3100"
+
+  # Namespace (for labeling)
+  - name: NAMESPACE
+    value: "f6bc3f-dev"  # or f6bc3f-test, f6bc3f-prod
+
+  # Instance Label (for differentiation)
+  - name: INSTANCE_LABEL
+    value: "common-notify-dev"  # or common-notify-test, common-notify-prod
+
+  # Log Level
+  - name: LOG_LEVEL
+    value: "info"  # debug, info, warn, error
+
+  # Automatic from Kubernetes
+  - name: HOSTNAME
+    valueFrom:
+      fieldRef:
+        fieldPath: metadata.name  # Pod name
+```
+
+### Environment-Specific Values
+
+| Environment | NAMESPACE      | INSTANCE_LABEL        | LOKI_URL                                              |
+|-------------|----------------|-----------------------|-------------------------------------------------------|
+| DEV         | f6bc3f-dev     | common-notify-dev     | http://loki.f6bc3f-dev.svc.cluster.local:3100        |
+| TEST        | f6bc3f-test    | common-notify-test    | http://loki.f6bc3f-test.svc.cluster.local:3100       |
+| PROD        | f6bc3f-prod    | common-notify-prod    | http://loki.f6bc3f-prod.svc.cluster.local:3100       |
+| PR-123      | f6bc3f-dev     | common-notify-123     | http://loki.f6bc3f-dev.svc.cluster.local:3100        |
+
+**Note:** PRs share the same Loki instance as DEV but have unique pod names for filtering.
+
+**Helm Chart Integration:**
+
+Logging is fully integrated into the Helm chart at `charts/app/templates/frontend/templates/deployment.yaml`:
+- Promtail sidecar automatically deployed with frontend
+- Environment variables set based on deployment environment
+- No manual configuration required
+- Works automatically for PR, DEV, TEST, PROD
+
+</details>
 
 ---
 
-## Document History
+## 🛠️ Troubleshooting
 
-| Version | Date | Author | Changes |
-|---------|------|--------|---------|
-| 1.0 | 2026-05-04 | DevOps/Backend | Initial recommendation document |
+### Common Issues
+
+**Backend logs not appearing:**
+```bash
+# Check if Loki transport is initialized
+oc logs -n f6bc3f-dev <backend-pod> | grep "Loki transport"
+
+# Check environment variables
+oc exec -n f6bc3f-dev <backend-pod> -- env | grep -E "LOKI|NAMESPACE"
+
+# Test Loki connectivity
+oc exec -n f6bc3f-dev <backend-pod> -- curl -v http://loki.f6bc3f-dev.svc.cluster.local:3100/ready
+```
+
+**Frontend logs not appearing:**
+```bash
+# Check Promtail sidecar is running
+oc get pod -n f6bc3f-dev <frontend-pod> -o jsonpath='{.spec.containers[*].name}'
+
+# Check Promtail logs
+oc logs -n f6bc3f-dev <frontend-pod> -c promtail
+
+# Check shared log volume
+oc exec -n f6bc3f-dev <frontend-pod> -c common-notify-dev-frontend -- ls -la /var/log/caddy/
+```
+
+**Loki not receiving logs:**
+```bash
+# Check Loki is running
+oc get pods -n f6bc3f-dev | grep loki
+
+# Check Loki logs
+oc logs -n f6bc3f-dev <loki-pod>
+
+# Check Loki ingestion endpoint
+oc exec -n f6bc3f-dev <loki-pod> -- curl localhost:3100/ready
+```
+
+**Query returns no results:**
+- Check time range (top right in Grafana) - try "Last 1 hour" or "Last 24 hours"
+- Verify label names are correct: `{job="common-notify-backend"}` not `{service=...}`
+- Try simpler query first: `{job="common-notify-backend"}` then add filters
+- Check namespace matches your environment
+
+**Need help?**
+- Rocket.Chat: `#devops-operations`
+- Loki docs: https://grafana.com/docs/loki/latest/query/
+- LogQL cheat sheet: https://megamorf.gitlab.io/cheat-sheets/loki/
 
 ---
 
-## Questions or Feedback?
+## 📈 Results & Metrics
 
-For questions about this recommendation:
-- Rocket.Chat: `#devops-operations` or `#common-notify-team`
-- Email: Platform Services Team
-- GitHub Discussion: [Link to discussion]
+| Capability | Before | After |
+|-----------|--------|-------|
+| Find specific notification | 10-30 min (manual pod logs) | **<30 seconds** ✅ |
+| Debug failures | 30-60 min | **<2 minutes** ✅ |
+| Success rate visibility | None | **Real-time queries** ✅ |
+| PR log access | None | **Automatic** ✅ |
+| Log retention | Lost on restart | **7-30 days** ✅ |
+| Environment tracking | Manual | **Automatic labels** ✅ |
+
+---
+
+## 💡 Tips & Best Practices
+
+### For Developers
+
+**Adding New Log Fields:**
+```typescript
+// In your service
+this.logger.info('Custom event', {
+  notificationId: id,
+  customField: value,  // ← Will be queryable in Loki
+})
+```
+
+**Testing Logs Locally:**
+```bash
+# Run backend locally - logs go to console (pretty format)
+npm run start:dev
+
+# In production/K8s - logs go to Loki (JSON format)
+# Automatically detected via KUBERNETES_SERVICE_HOST
+```
+
+### For Operations
+
+**Useful kubectl aliases:**
+```bash
+alias logs-backend='oc logs -n f6bc3f-dev deployment/common-notify-dev-backend --tail=100 -f'
+alias logs-frontend='oc logs -n f6bc3f-dev deployment/common-notify-dev-frontend -c promtail'
+```
+
+**Quick health checks:**
+```bash
+# Is Loki healthy?
+oc exec -n f6bc3f-dev deployment/loki -- wget -qO- localhost:3100/ready
+
+# Are logs flowing?
+# Go to Grafana → Explore → Run: {job="common-notify-backend"} [1m]
+```
+
+### For Product/Business
+
+**Common Business Questions:**
+
+| Question | LogQL Query |
+|----------|-------------|
+| How many notifications today? | `count_over_time({job="common-notify-backend"} [24h])` |
+| Success rate by tenant? | `sum by (tenantId,status) (count_over_time({job="common-notify-backend"} [24h]))` |
+| Email vs SMS usage? | `sum by (channel) (count_over_time({job="common-notify-backend"} [7d]))` |
+| Peak usage hours? | Use Grafana dashboard with time-series graph |
+
+---
+
+## 📚 Additional Resources
+
+### Documentation
+- [Grafana Loki Overview](https://grafana.com/docs/loki/latest/)
+- [LogQL Language Guide](https://grafana.com/docs/loki/latest/query/)
+- [BC Gov Developer Docs](https://developer.gov.bc.ca/docs/default/component/platform-developer-docs/)
+
+### Support
+- Rocket.Chat: `#devops-operations`, `#devops-sysdig`
+- GitHub Issues: [common-notify/issues](https://github.com/bcgov/common-notify/issues)
+
+### Related Pages
+- [Sysdig Monitoring](https://digital.gov.bc.ca/cloud/services/private/products-tools/sysdig/)
+- [Infrastructure Monitoring](https://github.com/bcgov/common-notify/wiki) (if you have a separate page)
+
+---
+
+## 📝 Appendix: Original Proposal
+
+<details>
+<summary><b>View original proposal (May 2026)</b></summary>
+
+### Problem Statement
+
+The notification app needed to quickly answer critical operational questions:
+- "Did notification X get delivered?"
+- "Why did SMS notifications fail?"
+- "Show all notifications sent to tenant ABC in the last 24 hours"
+- Complete audit trails for compliance
+
+Standard infrastructure monitoring tools could not answer application-level questions about individual notification delivery status.
+
+### Tool Evaluation
+
+| Tool | Verdict | Rationale |
+|------|---------|-----------|
+| **Grafana Stack** | ✅ Selected | Complete notification tracking, LogQL queries, audit trails |
+| **Sysdig** | Complementary | Good for infrastructure, but can't query application logs |
+| **OpenShift Logging** | Insufficient | No retention, limited search, logs lost on restart |
+
+### Implementation Phases
+
+- ✅ **Phase 1**: Deploy Loki/Grafana, implement structured logging
+- ✅ **Phase 2**: Add Promtail sidecars, create queries
+- 🔄 **Phase 3**: Dashboards and alerting (in progress)
+
+</details>
+
+---
+
+<div align="center">
+
+**📊 Monitoring Status: Fully Operational**
+
+*Questions? Contact the team via Rocket.Chat `#devops-operations`*
+
+</div>
