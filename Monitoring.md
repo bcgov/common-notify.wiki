@@ -583,3 +583,302 @@ Standard infrastructure monitoring tools could not answer application-level ques
 *Questions? Contact the team via Rocket.Chat `#devops-operations`*
 
 </div>
+# Alerting Section for Monitoring Wiki
+
+**Add this section after "Common Tasks" or "Architecture & Technical Details" in the existing wiki**
+
+---
+
+## 🔔 Alerting & Notifications
+
+### Overview
+
+Automated alerts monitor application health and notify the team via Microsoft Teams when issues are detected. All alerts are configured in Loki and evaluate log patterns in real-time.
+
+**Alert Delivery**: Grafana → Loki Ruler → Webhook → n8n → Microsoft Teams
+
+**Current Status**: ✅ 14 alerts active across all environments (Dev, Test, Prod)
+
+---
+
+### Alert Categories
+
+#### 🔴 Application Errors
+
+| Alert | Severity | Threshold | For | What It Detects |
+|-------|----------|-----------|-----|-----------------|
+| **HighErrorRate** | Warning | >10 errors/sec | 5 min | High rate of errors/exceptions in backend or frontend |
+| **CriticalErrorRate** | Critical | >50 errors/sec | 2 min | Extremely high error rate - major system failure |
+| **DatabaseConnectionErrors** | Critical | >1 error/sec | 3 min | PostgreSQL connection failures or timeouts |
+| **RedisConnectionErrors** | Warning | >1 error/sec | 3 min | Redis connection issues affecting cache/sessions |
+| **HighAPI500ErrorRate** | Warning | >5 errors/sec | 5 min | High rate of HTTP 500 internal server errors |
+| **EmailSendingFailures** | Warning | >2 failures/sec | 5 min | CHES email delivery failures |
+
+**Scope**: Backend & Frontend across all namespaces
+
+**Example Log Patterns Detected**:
+- `ERROR`, `EXCEPTION`, `FATAL` keywords
+- Database connection timeouts
+- Redis disconnects
+- HTTP 500 status codes
+- SMTP/Email failures
+
+---
+
+#### 🟢 Service Availability
+
+| Alert | Severity | Threshold | For | What It Detects |
+|-------|----------|-----------|-----|-----------------|
+| **NoLogsReceived** | Critical | 0 logs | 10 min | No logs from backend or frontend - service may be down |
+
+**Scope**: Backend & Frontend
+
+**Action**: Check pod status, verify Grafana Agent is running, review startup logs
+
+---
+
+#### ⚡ Performance
+
+| Alert | Severity | Threshold | For | What It Detects |
+|-------|----------|-----------|-----|-----------------|
+| **SlowAPIResponses** | Warning | >5 slow requests/sec (>5s) | 10 min | High rate of slow API responses |
+| **HighMemoryUsageWarnings** | Warning | >1 warning/sec | 10 min | Application reporting memory warnings |
+
+**Scope**: Backend (performance), Backend & Frontend (memory)
+
+**Action**: Check resource usage, review slow queries, verify external API health
+
+---
+
+#### 🔒 Security
+
+| Alert | Severity | Threshold | For | What It Detects |
+|-------|----------|-----------|-----|-----------------|
+| **HighAuthenticationFailureRate** | Warning | >10 failures/sec | 5 min | Potential brute force attack or auth issues |
+| **VirusDetected** | Critical | >0 detections | 1 min | ClamAV detected virus in uploaded file |
+
+**Scope**: Backend & Frontend (auth), Backend only (virus)
+
+**Action**: Review auth logs for patterns, quarantine infected files immediately
+
+---
+
+#### 🛠️ Infrastructure
+
+| Alert | Severity | Threshold | For | What It Detects |
+|-------|----------|-----------|-----|-----------------|
+| **LokiIngestionLag** | Warning | >10 lag events/sec | 10 min | Loki struggling to ingest logs - delays expected |
+| **LokiErrors** | Warning | >5 errors/sec | 5 min | Loki experiencing errors - log aggregation impacted |
+
+**Scope**: Loki in f6bc3f-tools namespace
+
+**Action**: Check Loki pod resources, verify storage health
+
+---
+
+### Alert Notification Format
+
+Teams messages include:
+
+```
+🔴 FIRING ALERTS (1)
+---
+Alert: HighErrorRate
+Severity: warning
+Namespace: f6bc3f-prod
+Service: backend
+
+Summary: High error rate detected in f6bc3f-prod/backend
+Description: Error rate is 15.3 errors/sec in f6bc3f-prod/backend over the last 5 minutes
+
+Status: Firing for 5m 23s
+[View in Grafana](https://grafana-f6bc3f-tools.apps.silver.devops.gov.bc.ca/...)
+```
+
+**Resolved alerts** also send notifications with ✅ indicator.
+
+---
+
+### Testing Alerts
+
+#### Option 1: Grafana Contact Point Test
+1. Login to [Grafana](https://grafana-f6bc3f-tools.apps.silver.devops.gov.bc.ca)
+2. Navigate to **Alerting → Contact points**
+3. Find **common-notify-email**
+4. Click **Test**
+5. Check Teams channel for test message
+
+#### Option 2: Trigger Real Alert (Dev Only)
+
+**Generate errors** to trigger HighErrorRate:
+```bash
+# Get backend pod
+oc get pods -n f6bc3f-dev -l app=backend
+
+# Generate 100 error logs
+oc exec -n f6bc3f-dev <pod-name> -- sh -c \
+  "for i in {1..100}; do echo 'ERROR: Test alert' >&2; sleep 0.1; done"
+```
+
+**Simulate service down** to trigger NoLogsReceived:
+```bash
+# Scale backend to 0 (wait 10 minutes for alert)
+oc scale deployment backend -n f6bc3f-dev --replicas=0
+
+# Restore after testing
+oc scale deployment backend -n f6bc3f-dev --replicas=2
+```
+
+---
+
+### Alert Configuration
+
+**Configuration File**: `monitoring/grafana-stack/loki/alert-rules.yaml`
+
+**Deployment**: Automated via GitHub Actions on push to main
+
+**Alert Groups**:
+- `common-notify-errors` - Application errors (1m interval)
+- `common-notify-performance` - Performance issues (1m interval)
+- `common-notify-security` - Security events (1m interval)
+- `loki-operational` - Monitoring infrastructure (1m interval)
+
+**Notification Policy**:
+- **Group by**: alertname, namespace
+- **Group wait**: 30s (wait for more alerts before sending)
+- **Group interval**: 5m (batch updates for same alert)
+- **Repeat interval**: 4h (re-send if still firing)
+
+---
+
+### Proposed Future Alerts
+
+**High Priority** (Requires Prometheus metrics):
+- **Pod Restart Loop**: >3 restarts in 15 minutes
+- **High CPU Usage**: >80% CPU for 10 minutes
+- **Disk Space Low**: >80% (warning), >90% (critical)
+- **Certificate Expiry**: 30 days (warning), 7 days (critical)
+
+**Medium Priority**:
+- **Queue Backlog**: >1000 messages for 15 minutes
+- **Deployment Failures**: Rollout stuck or failed
+- **Rate Limit Approaching**: >80% of external API limits
+
+**Discussion Topics**:
+- Should prod alerts be more sensitive than dev?
+- Do we need PagerDuty integration for critical alerts?
+- Should some alerts only fire during business hours?
+- What's the acceptable false positive rate?
+
+---
+
+### Troubleshooting Alerts
+
+#### Alert Not Firing When Expected
+
+1. **Check alert rules are deployed**:
+   ```bash
+   oc get configmap loki-alert-rules -n f6bc3f-tools -o yaml
+   ```
+
+2. **Verify logs match pattern**:
+   - Go to Grafana Explore
+   - Run the alert query manually
+   - Check if it returns results above threshold
+
+3. **Check Loki Ruler status**:
+   ```bash
+   oc logs -n f6bc3f-tools -l app=loki | grep -i ruler
+   ```
+
+#### Alert Firing Too Often (False Positives)
+
+1. Review threshold in `alert-rules.yaml`
+2. Increase `for:` duration to reduce noise
+3. Adjust regex patterns to be more specific
+4. Consider environment-specific thresholds
+
+#### Teams Notification Not Received
+
+1. **Test webhook directly**:
+   ```bash
+   curl -X POST https://n8n.developer.gov.bc.ca/webhook/3b412e93-0003-4414-b9f3-bcaf18d9bc64 \
+     -H "Content-Type: application/json" \
+     -d '{"test": "message"}'
+   ```
+
+2. **Check Grafana contact point**:
+   - Alerting → Contact points → common-notify-email
+   - Verify webhook URL is correct
+   - Use "Test" button
+
+3. **Check n8n workflow**: Verify workflow is active and processing webhooks
+
+---
+
+### Viewing Active Alerts
+
+**In Grafana**:
+1. Login to [Grafana](https://grafana-f6bc3f-tools.apps.silver.devops.gov.bc.ca)
+2. Navigate to **Alerting → Alert rules**
+3. View firing alerts in **Alerting → Silences**
+
+**In Teams**:
+- All alerts posted to Common Notify alerts channel
+- Firing alerts: 🔴
+- Resolved alerts: ✅
+
+---
+
+### Alert Response Procedures
+
+#### Critical Alerts (Immediate Response)
+
+**CriticalErrorRate, DatabaseConnectionErrors, VirusDetected, NoLogsReceived**
+
+1. ✅ **Acknowledge**: Respond in Teams that you're investigating
+2. 🔍 **Assess**: Check Grafana for scope (which namespace/service)
+3. 📊 **Investigate**: Review logs in Grafana Explore
+4. 🛠️ **Remediate**: Apply fix (restart pod, rollback, scale up, etc.)
+5. ✅ **Verify**: Confirm alert resolves
+6. 📝 **Document**: Create incident ticket if needed
+
+#### Warning Alerts (1 Hour Response)
+
+**HighErrorRate, SlowAPIResponses, HighAuthenticationFailureRate, etc.**
+
+1. ✅ **Acknowledge**: Note in Teams
+2. 🔍 **Monitor**: Check if it resolves on its own
+3. 📊 **Investigate**: If persists >15 minutes
+4. 🛠️ **Remediate**: Apply fix if root cause identified
+5. 📝 **Document**: Update runbook with findings
+
+---
+
+### Alert Metrics
+
+**Target Performance**:
+- Mean Time to Detection (MTTD): <5 minutes
+- Mean Time to Resolution (MTTR): <1 hour for critical
+- False Positive Rate: <10%
+- Alert Coverage: >90% of incidents detected
+
+**Current Status** (as of July 2026):
+- ✅ 14 alerts implemented
+- ✅ Teams integration active
+- ✅ Multi-environment coverage
+- ⏳ Baseline collection in progress (Month 1)
+- ⏳ Threshold tuning scheduled (Month 2)
+
+---
+
+### Resources
+
+- **Alert Rules File**: [`monitoring/grafana-stack/loki/alert-rules.yaml`](https://github.com/bcgov/common-notify/blob/main/monitoring/grafana-stack/loki/alert-rules.yaml)
+- **Grafana Alerting Docs**: https://grafana.com/docs/grafana/latest/alerting/
+- **Loki LogQL**: https://grafana.com/docs/loki/latest/logql/
+- **n8n Workflow**: Contact DevOps team for access
+
+---
+
+**Last Updated**: July 2026 | **Owner**: DevOps Team | **Review**: Monthly
